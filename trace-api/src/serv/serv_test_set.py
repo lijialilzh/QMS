@@ -21,6 +21,62 @@ from .serv_product import product_scope_filter
 logger = logging.getLogger(__name__)
 
 
+def _sheet_name(case) -> str:
+    return str(getattr(case, "sheet_name", None) or "").strip()
+
+
+def _model_list(models) -> list:
+    out = []
+    for raw in models or []:
+        name = str(raw or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def multi_model_groups(cases, models, fallback_title="测试用例") -> dict:
+    """按型号拆用例。
+
+    有 sheet 名等于某个型号时：该型号只要自己的用例；对不上型号的 sheet（含「全型号」）各出一份，不抄进每个型号。
+    没有任何 sheet 对上型号时：按 sheet 名各出一份，不再按型号把全部用例复制多份。
+    """
+    names = _model_list(models)
+    model_set = set(names)
+    any_match = bool(model_set) and any(_sheet_name(c) in model_set for c in cases)
+    groups = {}
+    if any_match:
+        for model in names:
+            hit = [c for c in cases if _sheet_name(c) == model]
+            if hit:
+                groups[model] = hit
+        for c in cases:
+            name = _sheet_name(c)
+            if name in model_set:
+                continue
+            groups.setdefault(name or fallback_title, []).append(c)
+    else:
+        for c in cases:
+            groups.setdefault(_sheet_name(c) or fallback_title, []).append(c)
+    if not groups:
+        groups[fallback_title] = []
+    return groups
+
+
+def multi_model_body(cases, models):
+    """已按型号拆开时，正文只用一份，其余作为附件。
+
+    正文优先「全型号」，否则用第一个有用例的型号。没拆开时返回 None，调用方仍用全部用例。
+    返回 (main_name, main_cases, annexes[(name, cases)])。
+    """
+    names = _model_list(models)
+    if not names or not any(_sheet_name(c) in set(names) for c in cases):
+        return None
+    groups = multi_model_groups(cases, names)
+    main = "全型号" if "全型号" in groups else next(iter(groups))
+    annexes = [(name, rows) for name, rows in groups.items() if name != main]
+    return main, list(groups.get(main) or []), annexes
+
+
 class Server(object):
     @staticmethod
     def __to_str(value):

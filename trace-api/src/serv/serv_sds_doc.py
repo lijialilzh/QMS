@@ -2260,8 +2260,8 @@ class Server(SdsSrsTraceSyncMixin, object):
         from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
         from .serv_utils import docx_util
 
-        keywords = (serv_review_util.REVIEW_DEFS.get("sds") or {}).get("name_keywords") or ["软件详细设计", "详细设计"]
-        rev_date = serv_review_util.review_date(prod_id, keywords, version=version) if prod_id else ""
+        # 与编辑页同一天：只认「软件详细设计」，不用「详细设计」，避免命中算法方案详细设计
+        rev_date = serv_review_util.cover_date(prod_id, "sds", version) if prod_id else ""
         sec = serv_review_util.build_review_section("sds", rev_date, prod_id)
         if not sec:
             return

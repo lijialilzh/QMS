@@ -40,6 +40,7 @@ from ..utils.i18n import ts
 from ..utils.sql_ctx import db
 from . import msg_err_db
 from . import serv_review_util
+from .serv_test_set import multi_model_body
 from .serv_utils import new_version, sync_file_no_version
 from .serv_utils import docx_util
 from .serv_utils.doc_blocks import emit_free_body, has_free_body_markers, write_body_image
@@ -299,8 +300,17 @@ class Server(object):
             return raw, sds
         return raw, srs_to_sds.get(raw, "") or srs_to_sds.get(key, "")
 
-    def __stage_rows(self, prod_id, stage, prev, with_design=False, srs_to_sds=None, sds_to_srs=None, known_srs=None):
-        """按阶段(测试集)取用例，按功能点分组：需求编号[/设计编号]/Case编号取段/功能点/用例个数/是否通过/备注。"""
+    def __product_models(self, prod_id) -> list:
+        product = db.session.execute(select(Product).where(Product.id == prod_id)).scalars().first()
+        raw = getattr(product, "type_code", None) if product else ""
+        out = []
+        for part in re.split(r"[、,，;；\n]+", str(raw or "")):
+            name = part.strip()
+            if name and name not in out:
+                out.append(name)
+        return out
+
+    def __stage_cases(self, prod_id, stage):
         # 同阶段多合集时仅取 create_time 最新一份，避免 A1/A2 用例重复汇总
         latest = db.session.execute(
             select(TestSet.id)
@@ -310,9 +320,22 @@ class Server(object):
         ).scalars().first()
         if not latest:
             return []
-        cases = db.session.execute(
+        return list(db.session.execute(
             select(TestCase).where(TestCase.set_id == latest).order_by(TestCase.id)
-        ).scalars().all()
+        ).scalars().all())
+
+    def __stage_rows(self, prod_id, stage, prev, with_design=False, srs_to_sds=None, sds_to_srs=None, known_srs=None, only_cases=None):
+        """按阶段(测试集)取用例，按功能点分组：需求编号[/设计编号]/Case编号取段/功能点/用例个数/是否通过/备注。
+        多型号且 sheet 名对上型号时，正文只用一份（优先「全型号」），其余由附件带出。"""
+        if only_cases is not None:
+            cases = list(only_cases)
+        else:
+            cases = self.__stage_cases(prod_id, stage)
+            if not cases:
+                return []
+            body = multi_model_body(cases, self.__product_models(prod_id))
+            if body:
+                cases = body[1]
         order, gmap = [], {}
         for c in cases:
             func = (c.function or "").strip()
@@ -405,7 +428,65 @@ class Server(object):
 
         for s in (content.get("sections") or []):
             walk(s)
+        self.__sync_model_annexes(content, prod_id, srs_to_sds, sds_to_srs, known_srs)
         return content
+
+    def __sync_model_annexes(self, content, prod_id, srs_to_sds, sds_to_srs, known_srs):
+        """型号已拆开时，正文以外的型号各出一份附件，不计入 2.6.2 / 用例总数。"""
+        if not prod_id or not isinstance(content, dict):
+            return
+        old_prev = {}
+        for s in (content.get("sections") or []):
+            if not isinstance(s, dict) or s.get("ref_type") != "model_annex":
+                continue
+            title = str(s.get("title") or "")
+            for tbl in (s.get("tables") or []):
+                if not tbl or not isinstance(tbl[0], list):
+                    continue
+                header = [str(c or "") for c in tbl[0]]
+                fi = next((i for i, h in enumerate(header) if "功能点" in h), -1)
+                pi = next((i for i, h in enumerate(header) if "是否通过" in h), -1)
+                ni = next((i for i, h in enumerate(header) if "备注" in h), -1)
+                for r in tbl[1:]:
+                    if not isinstance(r, list) or fi < 0 or fi >= len(r):
+                        continue
+                    func = str(r[fi] or "").strip()
+                    if not func:
+                        continue
+                    old_prev[(title, func)] = {
+                        "pass": (str(r[pi] or "").strip() if 0 <= pi < len(r) else "") or "是",
+                        "note": str(r[ni] or "").strip() if 0 <= ni < len(r) else "",
+                    }
+        models = self.__product_models(prod_id)
+        annexes = []
+        for stage in ("单元测试", "集成测试", "系统测试"):
+            cases = self.__stage_cases(prod_id, stage)
+            body = multi_model_body(cases, models)
+            if not body:
+                continue
+            with_design = stage == "单元测试"
+            header = self.TESTITEM_HEADER_UNIT if with_design else self.TESTITEM_HEADER
+            for name, group in body[2]:
+                title = f"附件 {stage}用例（{name}）"
+                prev = {}
+                for (old_title, func), val in old_prev.items():
+                    if old_title == title:
+                        prev[func] = val
+                rows = self.__stage_rows(
+                    prod_id, stage, prev, with_design=with_design,
+                    srs_to_sds=srs_to_sds, sds_to_srs=sds_to_srs, known_srs=known_srs,
+                    only_cases=group,
+                )
+                annexes.append({
+                    "title": title,
+                    "ref_type": "model_annex",
+                    "body": "",
+                    "tables": [[list(header)] + rows],
+                    "children": [],
+                })
+
+        sections = [s for s in (content.get("sections") or []) if not (isinstance(s, dict) and s.get("ref_type") == "model_annex")]
+        content["sections"] = sections + annexes
 
     def __fill_workload(self, content, prod_id):
         """「测试工作量」表：按任务(测试计划/测试用例设计/测试执行/测试总结)从时间线取日期，填开始/结束时间。"""

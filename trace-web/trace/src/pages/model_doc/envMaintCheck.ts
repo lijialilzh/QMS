@@ -59,14 +59,13 @@ const SERVER_TEST: Group[] = [
     { label: "出现的问题及处理方式", leaves: [] },
     { label: "检查人", leaves: [] },
 ];
+/** 测试机检查表，对齐原「测试共用-测试机检查表」。 */
 const DEV_TEST: Group[] = [
     { label: "日期", leaves: [] },
     { label: "硬件环境", leaves: ["CPU", "GPU", "内存", "网卡"] },
     { label: "软件环境", leaves: ["操作系统\n运行是否正常", "浏览器\n运行是否正常"] },
-    { label: "测试环境\n是否更新升级", leaves: [] },
-    { label: "测试机\n是否杀毒", leaves: [] },
-    { label: "网络环境\n是否正常", leaves: [] },
-    { label: "测试工具", leaves: ["是否正常运行", "是否更新升级"] },
+    { label: "测试环境", leaves: ["是否更新升级", "是否杀毒"] },
+    { label: "测试工具", leaves: ["网络环境\n是否正常", "是否正常运行", "是否更新升级"] },
     { label: "出现的问题及处理方式", leaves: [] },
     { label: "检查人", leaves: [] },
 ];

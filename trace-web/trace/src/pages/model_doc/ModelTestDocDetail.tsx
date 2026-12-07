@@ -1,7 +1,7 @@
 import { syncFileNoVersion } from "@/pages/doc_fill/syncDocVersion";
 import { Button, Input, Space, Spin, message } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -154,15 +154,21 @@ export default () => {
         });
     };
 
+    const contentRef = useRef<any>(data.content);
+    contentRef.current = data.content;
     const setField = (key: string, value: any) => {
-        dispatch({ content: { ...data.content, [key]: value } });
+        const next = { ...contentRef.current, [key]: value };
+        contentRef.current = next;
+        dispatch({ content: next });
     };
 
     const setResult = (r: number, c: number, value: string) => {
-        const result_rows = (data.content.result_rows || []).map((row: any[], ri: number) =>
+        const result_rows = (contentRef.current.result_rows || []).map((row: any[], ri: number) =>
             ri === r ? padN(row, cols).map((cell, ci) => (ci === c ? value : cell)) : row
         );
-        dispatch({ content: { ...data.content, result_rows } });
+        const next = { ...contentRef.current, result_rows };
+        contentRef.current = next;
+        dispatch({ content: next });
     };
 
     const addResultRowAfter = (r: number) => {

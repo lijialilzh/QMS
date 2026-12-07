@@ -1636,6 +1636,8 @@ class Server(object):
                 except Exception:
                     continue
                 text = env_dept.get(r.id, "") or ""
+                if not serv_review_util.timeline_text_for_version(text, doc_version):
+                    continue
                 if "试标注记录" in text:
                     starts.append(dt)
                 if "数据库维护记录" in text:
@@ -1686,7 +1688,12 @@ class Server(object):
                 def set_if(i, val):
                     if val and not str(row[i] if i < len(row) else "").strip():
                         row[i] = val
-                if not serv_review_util.fill_list_revision_dates(
+                env_rev = ""
+                if info.get("doc_type") in ENV_DOC_TYPES and info.get("env_cover_date"):
+                    env_rev = serv_review_util._revision_date_text(info.get("env_cover_date"), cn_date=True)
+                if env_rev:
+                    row[0] = env_rev
+                elif not serv_review_util.fill_list_revision_dates(
                     t, info.get("prod_id"), info.get("revision_keywords") or [], cn_date=True,
                 ):
                     set_if(0, info["file_date"])

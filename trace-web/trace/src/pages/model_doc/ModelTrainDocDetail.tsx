@@ -1,7 +1,7 @@
 import { syncFileNoVersion } from "@/pages/doc_fill/syncDocVersion";
 import { Button, Input, Space, Spin, message } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { CSSProperties } from "react";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -163,15 +163,21 @@ export default () => {
         });
     };
 
+    const contentRef = useRef<any>(data.content);
+    contentRef.current = data.content;
     const setField = (key: string, value: any) => {
-        dispatch({ content: { ...data.content, [key]: value } });
+        const next = { ...contentRef.current, [key]: value };
+        contentRef.current = next;
+        dispatch({ content: next });
     };
 
     const setGrid = (key: string, r: number, c: number, value: string, n: number) => {
-        const rows = (data.content[key] || []).map((row: any[], ri: number) =>
+        const rows = (contentRef.current[key] || []).map((row: any[], ri: number) =>
             ri === r ? pad(row, n).map((cell, ci) => (ci === c ? value : cell)) : row
         );
-        dispatch({ content: { ...data.content, [key]: rows } });
+        const next = { ...contentRef.current, [key]: rows };
+        contentRef.current = next;
+        dispatch({ content: next });
     };
 
     const addRow = (key: string, r: number, n: number) => {

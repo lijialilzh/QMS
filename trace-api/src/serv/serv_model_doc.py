@@ -176,10 +176,8 @@ ENV_CHECK_GROUPS = {
         ("日期", []),
         ("硬件环境", ["CPU", "GPU", "内存", "网卡"]),
         ("软件环境", ["操作系统\n运行是否正常", "浏览器\n运行是否正常"]),
-        ("测试环境\n是否更新升级", []),
-        ("测试机\n是否杀毒", []),
-        ("网络环境\n是否正常", []),
-        ("测试工具", ["是否正常运行", "是否更新升级"]),
+        ("测试环境", ["是否更新升级", "是否杀毒"]),
+        ("测试工具", ["网络环境\n是否正常", "是否正常运行", "是否更新升级"]),
         ("出现的问题及处理方式", []),
         ("检查人", []),
     ],
@@ -1352,6 +1350,86 @@ class Server(object):
                 break
         rows = (slot or {}).get("rows") if isinstance(slot, dict) else None
         return [r for r in (rows or []) if isinstance(r, dict)]
+
+    @staticmethod
+    def __split_kind(doc_type):
+        """构建记录按标注记录的数据类型拆开。训练记录跟训练集。"""
+        base = base_doc_type(doc_type) or ""
+        if base.startswith("md_009") or base.startswith("md_012"):
+            return "训练集"
+        if base.startswith("md_010"):
+            return "调优集"
+        if base.startswith("md_011"):
+            return "测试集"
+        return ""
+
+    def __ann_pids(self, product_id, chapter_id, data_type):
+        """该模块标注记录里，数据类型等于 data_type 的 PID。没有这类标注行时返回空集。"""
+        pids = set()
+        if not product_id or not chapter_id or not data_type:
+            return pids
+        docs = db.session.execute(
+            select(DataDoc).where(
+                DataDoc.product_id == product_id,
+                DataDoc.doc_type.like("dd\\_009%"),
+                DataDoc.doc_type.like(f"%\\_m{int(chapter_id)}"),
+            ).order_by(DataDoc.id.desc())
+        ).scalars().all()
+
+        def walk(ns):
+            for n in ns or []:
+                if not isinstance(n, dict):
+                    continue
+                for tb in n.get("tables") or []:
+                    if not (isinstance(tb, list) and tb and isinstance(tb[0], list)):
+                        continue
+                    hdr = [str(c or "").strip() for c in tb[0]]
+                    if "数据类型" not in hdr or "PID" not in hdr:
+                        continue
+                    ti, pi = hdr.index("数据类型"), hdr.index("PID")
+                    for row in tb[1:]:
+                        if not isinstance(row, list):
+                            continue
+                        kind = str(row[ti] if ti < len(row) else "").strip()
+                        pid = str(row[pi] if pi < len(row) else "").strip()
+                        if kind == data_type and pid:
+                            pids.add(pid)
+                walk(n.get("children") or [])
+
+        for doc in docs:
+            content = doc.content if isinstance(doc.content, dict) else {}
+            walk((content or {}).get("sections") or [])
+        return pids
+
+    def __module_has_ann(self, product_id, chapter_id):
+        if not product_id or not chapter_id:
+            return False
+        hit = db.session.execute(
+            select(DataDoc.id).where(
+                DataDoc.product_id == product_id,
+                DataDoc.doc_type.like("dd\\_009%"),
+                DataDoc.doc_type.like(f"%\\_m{int(chapter_id)}"),
+            ).limit(1)
+        ).first()
+        return hit is not None
+
+    def __case_pid(self, row):
+        return str(self.__case_cell(row, "PatientID", "PID", "pid", "TXID") or "").strip()
+
+    def __module_split_cases(self, product_id, doc_type):
+        """按模块的构建/训练记录只留标注记录里对应数据类型的病例。
+        不是按模块建的返回 None。该模块有标注记录但没有这一类时返回空列表，不再用整个模块。"""
+        cases = self.__module_ann_cases(product_id, doc_type)
+        if cases is None:
+            return None
+        kind = self.__split_kind(doc_type)
+        parts = module_doc_parts(doc_type)
+        if not kind or not parts:
+            return cases
+        if self.__module_has_ann(product_id, parts[2]):
+            pids = self.__ann_pids(product_id, parts[2], kind)
+            return [r for r in cases if self.__case_pid(r) in pids]
+        return cases
 
     def __dist_from_cases(self, rows):
         """用病例重算构建记录数据分布。分组与测试记录一致，总计按最后一组因素求和。"""
@@ -2762,17 +2840,24 @@ class Server(object):
         if auditors:
             content["auditor"] = auditors[0]
 
+    def __env_is_sample(self, value, key):
+        cur = str(value or "").strip()
+        if not cur:
+            return True
+        samples = set()
+        for src in (TRAIN_DEFAULTS, TEST_DEFAULTS):
+            for item in src.values():
+                samples.add(str((item or {}).get(key) or "").strip())
+        samples.discard("")
+        return cur in samples
+
     def __fill_train_env(self, content, product_id, force=False):
         """硬件取运行环境服务器 GPU，软件取操作系统并带上 CUDA。
         空格子或仍是模板样例才写入；已经手改并保存的保留。换产品时覆盖。"""
         hw, sw = self.__test_runtime_env(product_id)
-        samples_hw = {str((v or {}).get("hw_env") or "").strip() for v in TRAIN_DEFAULTS.values()}
-        samples_sw = {str((v or {}).get("sw_env") or "").strip() for v in TRAIN_DEFAULTS.values()}
-        cur_hw = str(content.get("hw_env") or "").strip()
-        cur_sw = str(content.get("sw_env") or "").strip()
-        if hw and (force or not cur_hw or cur_hw in samples_hw):
+        if hw and (force or self.__env_is_sample(content.get("hw_env"), "hw_env")):
             content["hw_env"] = hw
-        if sw and (force or not cur_sw or cur_sw in samples_sw):
+        if sw and (force or self.__env_is_sample(content.get("sw_env"), "sw_env")):
             content["sw_env"] = sw
 
     def __apply_test_autofill(self, content, doc_type, product_id):
@@ -2793,11 +2878,7 @@ class Server(object):
                 content["test_time"] = a if a == b else "%s-%s" % (a, b)
             elif a or b:
                 content["test_time"] = a or b
-        hw, sw = self.__test_runtime_env(product_id)
-        if hw:
-            content["hw_env"] = hw
-        if sw:
-            content["sw_env"] = sw
+        self.__fill_train_env(content, product_id)
         module_cases = self.__module_ann_cases(product_id, doc_type)
         if module_cases is None:
             case_rows = self.__dd015_cases_for_product(product_id)
@@ -3179,6 +3260,45 @@ class Server(object):
                 elif k == "软件环境" and sw and (force or self.__md014_env_is_sample(c.get("body"), sw_sample)):
                     c["body"] = sw
 
+    def __md014_chapter(self, product_id, title):
+        name = self.__md014_mod_name(title)
+        if not product_id or not name:
+            return None
+        rows = db.session.execute(
+            select(ProdAlgoChapter).where(ProdAlgoChapter.prod_id == product_id).order_by(ProdAlgoChapter.id.asc())
+        ).scalars().all()
+        for item in rows:
+            n = str(item.name or "").strip()
+            if n and (n == name or n in str(title or "")):
+                return item
+        return None
+
+    def __md014_section_cases(self, product_id, title):
+        """这一章的测试数据用该模块测试集病例。对不上模块时返回 None，调用方再用全部病例。"""
+        ch = self.__md014_chapter(product_id, title)
+        if not ch:
+            return None
+        return self.__module_split_cases(product_id, "md_011_01_m%d" % ch.id) or []
+
+    def __md014_saved_test_table(self, product_id, title):
+        """不同影响因素优先用该模块已保存的模型测试记录。"""
+        ch = self.__md014_chapter(product_id, title)
+        if not ch or not product_id:
+            return None
+        row = db.session.execute(
+            select(ModelDoc).where(
+                ModelDoc.product_id == product_id,
+                ModelDoc.doc_type.like("md\\_013\\_0_\\_m%d" % ch.id),
+            ).order_by(ModelDoc.id.desc())
+        ).scalars().first()
+        if not row:
+            return None
+        content = self.__normalize_test_content(row.content, row.doc_type)
+        table = content.get("result_rows") if isinstance(content, dict) else None
+        if isinstance(table, list) and len(table) > 1:
+            return table
+        return None
+
     def __apply_md014_autofill(self, content, product_id):
         if not isinstance(content, dict) or not product_id:
             return content
@@ -3189,15 +3309,18 @@ class Server(object):
         recon_txt = "三维重建为传统算法，无客观测试指标。"
         for sec in self.__md014_module_sections(content):
             kind = self.__md014_kind(sec.get("title"))
+            test_cases = self.__md014_section_cases(product_id, sec.get("title"))
+            saved_test = self.__md014_saved_test_table(product_id, sec.get("title"))
             for child in (sec.get("children") or []):
                 if not isinstance(child, dict):
                     continue
                 key = self.__strip_num(child.get("title")).replace(" ", "")
                 if key == "测试数据":
-                    tb = self.__md014_factor_table(rows, "dist")
+                    src = test_cases if test_cases is not None else rows
+                    tb = self.__md014_factor_table(src, "dist") if src else []
                     if tb:
                         child["tables"] = [tb]
-                        child["body"] = self.__md014_dist_body(rows, child.get("body"), sec.get("title"))
+                        child["body"] = self.__md014_dist_body(src, child.get("body"), sec.get("title"))
                     continue
                 if kind == "recon" and (
                     key in ("测试结果及结论", "测试结果", "结论") or "不同影响因素" in key
@@ -3216,12 +3339,15 @@ class Server(object):
                             child["body"] = conc
                     continue
                 if "不同影响因素" in key:
-                    if kind == "triage":
-                        tb = self.__md014_factor_table(rows, "triage")
-                    elif kind == "seg":
-                        tb = self.__md014_factor_table(rows, "dice")
-                    else:
-                        tb = []
+                    tb = saved_test or []
+                    if not tb:
+                        src = test_cases if test_cases is not None else rows
+                        if kind == "triage":
+                            tb = self.__md014_factor_table(src, "triage")
+                        elif kind == "seg":
+                            tb = self.__md014_factor_table(src, "dice")
+                        else:
+                            tb = []
                     if tb:
                         lead = self.__md014_lead(child.get("body"))
                         cap = self.__md014_caption(child.get("body"), "表 2 内部测试集的不同影响因素分析")
@@ -3263,7 +3389,7 @@ class Server(object):
             row = self.__dataset_row(product_id, module_dataset_name(doc_type))
             qty = (row or {}).get("qty") or ""
             upload_date = (row or {}).get("date") or ""
-            module_cases = self.__module_ann_cases(product_id, doc_type)
+            module_cases = self.__module_split_cases(product_id, doc_type)
             if module_cases is None:
                 dist = self.__dd015_dist_for_product(product_id)
                 if dist:
@@ -3275,13 +3401,18 @@ class Server(object):
                         content["case_count"] = qty
                 elif qty:
                     content["case_count"] = qty
-            elif module_cases:
-                dist = self.__dist_from_cases(module_cases)
+            else:
+                dist = self.__dist_from_cases(module_cases) if module_cases else None
                 if dist:
                     content["dist_rows"] = dist
                     total = self.__dist_total_qty(dist)
                     if total:
                         content["case_count"] = total
+                else:
+                    parts = module_doc_parts(doc_type)
+                    if parts and self.__module_has_ann(product_id, parts[2]):
+                        content["dist_rows"] = [["因素", "类别", "数量", "占比"], ["总计", "", "0", self.__build_fmt_pct(0)]]
+                        content["case_count"] = "0"
             write_date = self.__build_write_date(product_id, doc_type) or upload_date
             if write_date:
                 content["write_date"] = write_date
@@ -3293,13 +3424,16 @@ class Server(object):
             self.__fill_train_dates(content, product_id)
             self.__fill_train_people(content, product_id)
             self.__fill_train_env(content, product_id)
-            module_cases = self.__module_ann_cases(product_id, doc_type)
+            module_cases = self.__module_split_cases(product_id, doc_type)
             if module_cases is not None:
-                if module_cases:
-                    dist = self.__dist_from_cases(module_cases)
-                    total = self.__dist_total_qty(dist) if dist else ""
-                    if total:
-                        content["case_count"] = total
+                dist = self.__dist_from_cases(module_cases) if module_cases else None
+                total = self.__dist_total_qty(dist) if dist else ""
+                if total:
+                    content["case_count"] = total
+                else:
+                    parts = module_doc_parts(doc_type)
+                    if parts and self.__module_has_ann(product_id, parts[2]):
+                        content["case_count"] = "0"
                 return content
             parts = module_doc_parts(doc_type)
             if parts:
@@ -4373,6 +4507,8 @@ class Server(object):
                 except Exception:
                     continue
                 text = env_dept.get(r.id, "")
+                if not serv_review_util.timeline_text_for_version(text, doc_version):
+                    continue
                 if doc_type == "md_020":
                     if re.search(r"模型测试(?!方案)", text or ""):
                         starts.append(dt)
@@ -4445,7 +4581,12 @@ class Server(object):
                 def set_if(i, val):
                     if val and not str(row[i] if i < len(row) else "").strip():
                         row[i] = val
-                if not serv_review_util.fill_list_revision_dates(
+                env_rev = ""
+                if info.get("doc_type") in ("md_019", "md_020") and info.get("env_cover_date"):
+                    env_rev = serv_review_util._revision_date_text(info.get("env_cover_date"), cn_date=True)
+                if env_rev:
+                    row[0] = env_rev
+                elif not serv_review_util.fill_list_revision_dates(
                     t, info.get("prod_id"), info.get("revision_keywords") or [], cn_date=True,
                 ):
                     set_if(0, info["file_date"])
@@ -5954,6 +6095,32 @@ class Server(object):
             cell.border = thin
             return cell
 
+        def put_sign(r, col, end_col, val):
+            """有签名图就嵌进格子，日期另写。没有图则写姓名。不写「[签名]」。"""
+            from openpyxl.drawing.image import Image as XLImage
+
+            s = str(val or "")
+            date_txt = s
+            raw = None
+            if s.startswith("data:image"):
+                head, _, rest = s.partition("\n")
+                date_txt = rest.strip()
+                try:
+                    raw = base64.b64decode(head.split(",", 1)[1])
+                except Exception:
+                    raw = None
+            put(r, col, date_txt, align=left)
+            merge(r, col, r, end_col)
+            if raw:
+                try:
+                    img = XLImage(BytesIO(raw))
+                    img.width = 90
+                    img.height = 28
+                    ws.add_image(img, ws.cell(r, col).coordinate)
+                except Exception:
+                    logger.exception("pkg_sign_image")
+            ws.row_dimensions[r].height = 36
+
         def border_range(r1, c1, r2, c2):
             for rr in range(r1, r2 + 1):
                 for cc in range(c1, c2 + 1):
@@ -6024,9 +6191,7 @@ class Server(object):
                 ("批准人（签字）/日期", "approver_sign"),
             ):
                 put(r, 1, label, bold=True)
-                put(r, 2, c.get(key) or "")
-                merge(r, 2, r, 6)
-                ws.row_dimensions[r].height = 32
+                put_sign(r, 2, 6, c.get(key) or "")
                 r += 1
         elif is_rec:
             span_val("模型功能", c.get("model_func") or "")

@@ -735,6 +735,15 @@ def _cell_has_doc_version(text, token) -> bool:
     return re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?!\d)", str(text or ""), re.I) is not None
 
 
+def timeline_text_for_version(text, version) -> bool:
+    """这个格子能不能给当前文档版本用。A0 不用带 A1、A2 的格子。A1 及以上只取同一版本。"""
+    found = _text_version_token(text)
+    token = revision_row_token(version) or "A0"
+    if token == "A0":
+        return found in ("", "A0")
+    return found == token
+
+
 def _keywords_hit_text(text, name_keywords):
     """单元格是否写了这些文档名。「风险管理计划」不算「网络安全风险管理计划」。"""
     value = str(text or "")

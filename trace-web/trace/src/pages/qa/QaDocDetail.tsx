@@ -1,6 +1,6 @@
-import { Button, Checkbox, Input, Modal, Space, Spin, message } from "antd";
-import { PlusOutlined } from "@ant-design/icons";
-import { useEffect, CSSProperties } from "react";
+import { Button, Checkbox, Input, Modal, Popconfirm, Space, Spin, message } from "antd";
+import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import { useEffect, useRef, CSSProperties } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useData } from "@/common";
@@ -67,6 +67,7 @@ const checkItems = (text: string) => {
     if (raw === "□" || raw === "☑" || raw === "■") return [{ on: raw !== "□", label: "" }];
     const parts = raw.split(/(?=[□☑■☐])/).map((item) => item.trim()).filter(Boolean);
     if (!parts.length || !parts.every((item) => /^[□☑■☐]/.test(item))) return null;
+    if (parts.some((item) => /原因|行动/.test(item))) return null;
     return parts.map((item) => ({ on: /^[☑■]/.test(item), label: item.replace(/^[□☑■☐]\s*/, "").trim() }));
 };
 
@@ -97,8 +98,21 @@ const accBase: CSSProperties = { border: "1px solid #9aa4b0", padding: "6px 10px
 const accHead: CSSProperties = { ...accBase, background: "#eef2f7", fontWeight: 600, color: "#334", textAlign: "center" };
 const accLabel: CSSProperties = { ...accBase, background: "#f5f7fa", color: "#555", fontWeight: 500 };
 
+const signLines = (value: string) => String(value || "").split("\n").some((line) => line.startsWith("data:image"));
+
+const SignText = ({ value }: { value: string }) => (
+    <div>
+        {String(value || "").split("\n").map((line, index) => (
+            line.startsWith("data:image")
+                ? <img key={index} src={line} alt="签名" style={{ height: 36, width: "auto", maxWidth: "100%", display: "block" }} />
+                : <div key={index}>{line}</div>
+        ))}
+    </div>
+);
+
 const cellRole = (row: string[], cIndex: number, rowspan: number) => {
     const text = String(row[cIndex] || "");
+    if (text.startsWith("检验设备信息")) return "label";
     const visible = row.filter((cell) => cell && !MARK.has(cell));
     if (HEADER_KEYS.has(visible.join("|"))) return "head";
     const onlyMerge = row.every((cell, index) => index === cIndex || MARK.has(cell));
@@ -125,18 +139,20 @@ export default () => {
     const { kind = "", id = "" } = useParams();
     const navigate = useNavigate();
     const readonly = useLocation().pathname.includes("/view/");
+    const imageInput = useRef<HTMLInputElement>(null);
     const [data, dispatch] = useData({
         doc: null as any,
         content: { sections: [] as any[] },
         products: [] as any[],
         activeIndex: 0,
+        activeChild: -1,
         loading: true,
         saving: false,
         exporting: false,
     });
 
     useEffect(() => {
-        dispatch({ loading: true, activeIndex: 0 });
+        dispatch({ loading: true, activeIndex: 0, activeChild: -1 });
         Api.get_qa_doc({ id }).then((res: any) => {
             if (res.code === Api.C_OK) {
                 dispatch({ loading: false, doc: res.data, content: res.data.content || { sections: [] } });
@@ -152,31 +168,93 @@ export default () => {
 
     const sections = data.content.sections || [];
     const activeIndex = Math.min(data.activeIndex || 0, Math.max(sections.length - 1, 0));
-    const active = sections[activeIndex];
+    const childCount = ((sections[activeIndex] && sections[activeIndex].children) || []).length;
+    const childIndex = typeof data.activeChild === "number" && data.activeChild >= 0 && data.activeChild < childCount
+        ? data.activeChild : -1;
+    const active = childIndex >= 0 ? sections[activeIndex].children[childIndex] : sections[activeIndex];
+    const nodeOf = (content: any, sIndex = activeIndex) => {
+        const section = content.sections[sIndex];
+        if (sIndex === activeIndex && childIndex >= 0) return section.children[childIndex];
+        return section;
+    };
 
-    const patchSection = (index: number, patch: any) => {
+    const patchSection = (_index: number, patch: any) => {
         const content = clone(data.content);
-        content.sections[index] = { ...content.sections[index], ...patch };
+        Object.assign(nodeOf(content), patch);
         dispatch({ content });
     };
 
     const setCell = (tIndex: number, rIndex: number, cIndex: number, value: string, sIndex = activeIndex) => {
         const content = clone(data.content);
-        content.sections[sIndex].tables[tIndex][rIndex][cIndex] = value;
+        const node = nodeOf(content, sIndex);
+        const table = node.tables[tIndex];
+        const title = String(node?.title || "");
+        const head = String(table?.[0]?.[cIndex] || "");
+        const syncStandard = kind === "inspect_spec" && title.includes("软件技术要求") && tIndex === 1
+            && rIndex > 0 && head.includes("判定标准");
+        if (syncStandard) {
+            for (let i = 1; i < table.length; i += 1) {
+                if (Array.isArray(table[i])) table[i][cIndex] = value;
+            }
+        } else {
+            table[rIndex][cIndex] = value;
+        }
         dispatch({ content });
     };
 
     const insertRowAfter = (tIndex: number, rIndex: number, sIndex = activeIndex) => {
         const content = clone(data.content);
-        const table = content.sections[sIndex].tables[tIndex];
+        const table = nodeOf(content, sIndex).tables[tIndex];
         const width = Math.max(...table.map((row: any[]) => row.length), 1);
         table.splice(rIndex + 1, 0, Array.from({ length: width }, () => ""));
         dispatch({ content });
     };
 
+    const addSection = () => {
+        const content = clone(data.content);
+        content.sections.push({ title: "新章节", body: "", tables: [], images: [], children: [] });
+        dispatch({ content, activeIndex: content.sections.length - 1, activeChild: -1 });
+    };
+
+    const delSection = (index: number) => {
+        const content = clone(data.content);
+        content.sections.splice(index, 1);
+        dispatch({ content, activeIndex: Math.max(0, index - 1), activeChild: -1 });
+    };
+
+    const delChild = (parent: number, index: number) => {
+        const content = clone(data.content);
+        const children = content.sections[parent].children || [];
+        children.splice(index, 1);
+        content.sections[parent].children = children;
+        dispatch({ content, activeIndex: parent, activeChild: -1 });
+    };
+
+    const addImage = (file: File) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const url = String(reader.result || "");
+            if (!url.startsWith("data:image")) return;
+            const content = clone(data.content);
+            const node = nodeOf(content);
+            const images = node.images || [];
+            node.images = [...images, url];
+            dispatch({ content });
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const delImage = (imageIndex: number) => {
+        const content = clone(data.content);
+        const node = nodeOf(content);
+        const images = node.images || [];
+        node.images = images.filter((_: string, index: number) => index !== imageIndex);
+        dispatch({ content });
+    };
+
     const delRow = (tIndex: number, rIndex: number, sIndex = activeIndex) => {
         const content = clone(data.content);
-        const table = content.sections[sIndex].tables[tIndex];
+        const table = nodeOf(content, sIndex).tables[tIndex];
         if (table.length <= 1) return;
         table.splice(rIndex, 1);
         dispatch({ content });
@@ -220,7 +298,7 @@ export default () => {
                     message.error(res.msg);
                     return;
                 }
-                dispatch({ doc: res.data, content: res.data.content || { sections: [] }, activeIndex: 0 });
+                dispatch({ doc: res.data, content: res.data.content || { sections: [] }, activeIndex: 0, activeChild: -1 });
             }),
         });
     };
@@ -233,7 +311,7 @@ export default () => {
         if (readonly || runtimeLocked) return true;
         if (clauseTable(tIndex)) {
             const head = String(table?.[0]?.[cIndex] || "");
-            if (cIndex === 0 || head.includes("判定标准") || head.includes("检验方法")) return true;
+            if (cIndex === 0 || head.includes("检验方法")) return true;
         }
         if (kind === "inspect_spec" && title === "成品检验规程") {
             const label = String(row?.[0] || "").trim();
@@ -369,7 +447,6 @@ export default () => {
                                                                     || (row[0] === "完整版本号" && cIndex === 1)
                                                                     || (row[0] === "生产日期" && cIndex === 1)
                                                                     || String(row[0] || "").startsWith("检验依据")
-                                                                    || (row[0] === "软件技术要求" && cIndex === 1)
                                                                     || (row[0] === "版本号识别" && cIndex === 1)
                                                                     || (row[0] === "备注" && cIndex === 1)
                                                                     || (String(row[0] || "").startsWith("检验人员") && cIndex === 1);
@@ -395,7 +472,9 @@ export default () => {
                                                                                 ))}
                                                                             </Space>
                                                                         ) : plain ? (
-                                                                            cell
+                                                                            signLines(cell) ? <SignText value={cell} /> : cell
+                                                                        ) : signLines(cell) ? (
+                                                                            <SignText value={cell} />
                                                                         ) : (
                                                                             <Input.TextArea
                                                                                 variant="borderless"
@@ -424,16 +503,48 @@ export default () => {
                 <div className="pdp-layout">
                     <div className="pdp-nav">
                         <div className="pdp-nav-head">目录</div>
-                        {sections.map((section: any, index: number) => (
-                            <div key={index}>
-                                <div
-                                    className={`pdp-nav-item${index === activeIndex ? " active" : ""}`}
-                                    style={{ paddingLeft: 8 }}
-                                    onClick={() => dispatch({ activeIndex: index })}>
-                                    <span className="pdp-nav-title" title={section.title || ""}>{section.title || "(未命名)"}</span>
-                                </div>
-                            </div>
-                        ))}
+                        {(() => {
+                            let seq = 0;
+                            return sections.map((section: any, index: number) => {
+                                const fixed = section.title === "成品检验规程" || section.title === "文件修订记录";
+                                const num = fixed ? "" : String(++seq);
+                                const children = section.children || [];
+                                return (
+                                    <div key={index}>
+                                        <div
+                                            className={`pdp-nav-item${index === activeIndex && childIndex < 0 ? " active" : ""}`}
+                                            style={{ paddingLeft: 8, display: "flex", alignItems: "center", gap: 4 }}
+                                            onClick={() => dispatch({ activeIndex: index, activeChild: -1 })}>
+                                            <span className="pdp-nav-title" title={section.title || ""}>{num ? `${num} ${section.title || "(未命名)"}` : (section.title || "(未命名)")}</span>
+                                            {!readonly && !fixed && (
+                                                <Popconfirm title="删除这一章？" okText="删除" cancelText="取消" onConfirm={() => delSection(index)}>
+                                                    <DeleteOutlined onClick={(event) => event.stopPropagation()} />
+                                                </Popconfirm>
+                                            )}
+                                        </div>
+                                        {num && children.map((child: any, cIndex: number) => (
+                                            <div
+                                                key={cIndex}
+                                                className={`pdp-nav-item${index === activeIndex && childIndex === cIndex ? " active" : ""}`}
+                                                style={{ paddingLeft: 22, display: "flex", alignItems: "center", gap: 4 }}
+                                                onClick={() => dispatch({ activeIndex: index, activeChild: cIndex })}>
+                                                <span className="pdp-nav-title" title={child.title || ""}>{`${num}.${cIndex + 1} ${child.title || "(未命名)"}`}</span>
+                                                {!readonly && (
+                                                    <Popconfirm title="删除这一节？" okText="删除" cancelText="取消" onConfirm={() => delChild(index, cIndex)}>
+                                                        <DeleteOutlined onClick={(event) => event.stopPropagation()} />
+                                                    </Popconfirm>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                );
+                            });
+                        })()}
+                        {!readonly && (
+                            <Button className="pdp-nav-add" type="dashed" size="small" icon={<PlusOutlined />} onClick={addSection} style={{ margin: 8 }}>
+                                新增章节
+                            </Button>
+                        )}
                     </div>
                     <div className="pdp-editor">
                         {!active ? (
@@ -458,6 +569,30 @@ export default () => {
                                         onChange={(e) => patchSection(activeIndex, { body: e.target.value })}
                                     />
                                 </div>
+                                {!readonly && (
+                                    <div className="pdp-field">
+                                        <Button size="small" onClick={() => imageInput.current?.click()}>上传图片</Button>
+                                        <input
+                                            ref={imageInput}
+                                            type="file"
+                                            accept="image/*"
+                                            hidden
+                                            onChange={(event) => {
+                                                const file = event.target.files?.[0];
+                                                if (file) addImage(file);
+                                                event.target.value = "";
+                                            }}
+                                        />
+                                    </div>
+                                )}
+                                {(active.images || []).map((image: string, imageIndex: number) => (
+                                    <div key={imageIndex} className="pdp-field" style={{ textAlign: "center" }}>
+                                        <img src={image} alt="" style={{ maxWidth: "100%", maxHeight: 280 }} />
+                                        {!readonly && (
+                                            <div><Button type="link" danger size="small" onClick={() => delImage(imageIndex)}>删除图片</Button></div>
+                                        )}
+                                    </div>
+                                ))}
                                 {(active.tables || []).map((table: string[][], tIndex: number) => (
                                     <div className="pdp-table-block" key={tIndex}>
                                         <div className="pdp-table-bar">
@@ -483,6 +618,9 @@ export default () => {
                                                             }
                                                             return (
                                                             <td key={cIndex} className={rIndex === 0 ? "head" : ""} rowSpan={span > 1 ? span : undefined}>
+                                                                {signLines(String(cell ?? "")) ? (
+                                                                    <SignText value={String(cell ?? "")} />
+                                                                ) : (
                                                                 <Input.TextArea
                                                                     className="pdp-cell"
                                                                     autoSize={{ minRows: 1, maxRows: 8 }}
@@ -490,6 +628,7 @@ export default () => {
                                                                     disabled={cellLocked(row, cIndex, table, tIndex, rIndex)}
                                                                     onChange={(e) => setCell(tIndex, rIndex, cIndex, e.target.value)}
                                                                 />
+                                                                )}
                                                             </td>
                                                             );
                                                         })}

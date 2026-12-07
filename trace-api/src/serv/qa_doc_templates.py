@@ -27,6 +27,25 @@ def _sec(title, body="", tables=None):
     return {"title": title, "body": body or "", "tables": tables or [], "children": []}
 
 
+# 对照 Recist、诊断等成品检验规程第 5 章。
+_INSPECT_REQUIREMENT = (
+    "本产品为独立软件，在经过软件验证与确认通过后，已确认产品的安全性和有效性，"
+    "产品载体交付物的生产过程（拷贝）不会影响产品的功能、性能和可靠性等内容，"
+    "且在生产过程中以及生产后会校验软件安装包 MD5 值，保证产品完整性。\n"
+    "注：MD5，一种被广泛使用的密码散列函数，通过其不可逆的字符串变换计算，"
+    "产生文件或字符串的 MD5 散列值（hash value），用于确保信息传输完整一致。"
+    "如果要确认某一个文件的完整性和正确性，都会使用 MD5 进行校验。\n"
+    "成品检验按照《质量控制程序》抽样方案实施，样本检验中如有一项指标不合格，则该样本判定为不合格。"
+)
+_INSPECT_UNDER_ITEMS = ("外观", "标签", "说明书", "软件技术要求")
+# 对照脑血管、诊断变更评估表，写在「是否为重大变更」后面。
+_RISK_NOTE = (
+    "下列情况构成需要进行上市前通知的重大变化或修改。\n"
+    "（i）器械的变化或修改，可能对器械的安全性或有效性产生重大影响，例如，设计、材料、化学成分、能源或制造工艺的重大变化或修改。\n"
+    "（ii）器械的预期用途有重大变化或修改。"
+)
+
+
 def _mark_rows(items):
     return [[item, "□"] for item in items]
 
@@ -132,7 +151,7 @@ def _inspect_spec():
         "2.1.8最大并发数", "2.1.9用户界面", "2.1.10消息", "2.1.11用户差错防御",
         "2.1.12用户访问控制", "2.1.13版权保护", "2.1.14可靠性", "2.1.15维护性",
     ]
-    return {"sections": [
+    content = {"sections": [
         _sec("成品检验规程", tables=[[
             ["使用部门", "质量部", "版本号", "A0"],
             ["编制人", "", "日期", ""],
@@ -174,6 +193,8 @@ def _inspect_spec():
             ],
             [["网络类型", "局域网"], ["带宽", "100Mbps及以上"]],
         ]),
+        _sec("成品检验要求及说明", _INSPECT_REQUIREMENT),
+        _sec("检验项目、要求及方法", "", tables=[], ),
         _sec("外观", "外包装：目测，完整无损。\n外部标记：目测，清晰完整。"),
         _sec("标签", "检验方法：目测。标签内容打印清晰容易识别，粘贴方正、牢固。", tables=[
             [
@@ -215,6 +236,7 @@ def _inspect_spec():
         ]),
         _sec("记录", "检验记录见《成品检验记录》。"),
     ]}
+    return _ensure_inspect_outline(content)
 
 
 _JUDGE = "□合格\n□不合格"
@@ -343,6 +365,7 @@ def _change_close():
             ["风险评估", "<", "<"],
             ["是否为重大变更", "□否　原因：", "<"],
             ["^", "□是，对产品注册有影响　行动：", "<"],
+            [_RISK_NOTE, "<", "<"],
             ["变更是否产生新的风险（是否需要更新风险计划及报告）", "□否　原因：", "<"],
             ["^", "□是　行动：", "<"],
         ],
@@ -412,7 +435,12 @@ def _apply_product(content, product):
             if head[:2] == ["型号", "描述"] and models:
                 table[:] = [["型号", "描述"]] + [[item, ""] for item in models]
             elif head[:2] == ["规格、型号", "UDI"] and models:
-                table[:] = [["规格、型号", "UDI"]] + [[item, ""] for item in models]
+                kept = {}
+                for old in table[1:]:
+                    if isinstance(old, list) and old and str(old[0] or "").strip():
+                        kept[str(old[0]).strip()] = str(old[1] or "").strip() if len(old) > 1 else ""
+                udi = str(getattr(product, "udi", None) or "").strip()
+                table[:] = [["规格、型号", "UDI"]] + [[item, kept.get(item) or udi] for item in models]
             for row in table:
                 if len(row) < 2:
                     continue
@@ -482,42 +510,52 @@ _MD5_METHOD = (
 )
 
 
+def _md5_rows(table):
+    """「安装包名称 / MD5值」表的全部数据行，不只第一行。"""
+    if not table or not isinstance(table[0], list):
+        return []
+    header = [str(cell).strip() for cell in table[0][:2]]
+    if header != ["安装包名称", "MD5值"]:
+        return []
+    out = []
+    for row in table[1:]:
+        if not isinstance(row, list) or len(row) < 2:
+            continue
+        md5 = str(row[1] or "").strip()
+        if md5 and md5 not in out:
+            out.append(md5)
+    return out
+
+
 def _imm_md5_one(prod_id, version=""):
-    """一份产品的安装包 MD5：同文档版本优先，否则取该产品最新一份。"""
+    """一份产品的安装包 MD5：同文档版本优先，否则取该产品最新一份。有几行就返回几条。"""
     from sqlalchemy import select
 
     from ..model.imm_doc import ImmDoc
     from ..utils.sql_ctx import db
 
     if not prod_id:
-        return ""
+        return []
     docs = db.session.execute(
         select(ImmDoc).where(ImmDoc.product_id == prod_id).order_by(ImmDoc.id.desc())
     ).scalars().all()
     if not docs:
-        return ""
+        return []
     picked = None
     if version:
         picked = next((item for item in docs if str(item.version or "") == str(version)), None)
     content = (picked or docs[0]).content
     if not isinstance(content, dict):
-        return ""
+        return []
 
-    def from_table(table):
-        if not table or not isinstance(table[0], list) or len(table) < 2 or not isinstance(table[1], list):
-            return ""
-        header = [str(cell).strip() for cell in table[0][:2]]
-        if header != ["安装包名称", "MD5值"]:
-            return ""
-        return str(table[1][1] or "").strip() if len(table[1]) > 1 else ""
-
+    found = []
     for section in content.get("sections") or []:
         if not isinstance(section, dict) or section.get("ref_type") != "md5_attachment":
             continue
         for table in section.get("tables") or []:
-            found = from_table(table)
-            if found:
-                return found
+            for md5 in _md5_rows(table):
+                if md5 not in found:
+                    found.append(md5)
         for child in section.get("children") or []:
             if not isinstance(child, dict):
                 continue
@@ -525,15 +563,18 @@ def _imm_md5_one(prod_id, version=""):
             if title != "确认安装包信息":
                 continue
             for table in child.get("tables") or []:
-                found = from_table(table)
-                if found:
-                    return found
+                for md5 in _md5_rows(table):
+                    if md5 not in found:
+                        found.append(md5)
         break
-    return str(content.get("md5_value") or "").strip()
+    if found:
+        return found
+    one = str(content.get("md5_value") or "").strip()
+    return [one] if one else []
 
 
 def _imm_md5(prod_id, version=""):
-    """当前完整版本没有手册时，用同一产品名称下其它版本里最新一份。"""
+    """当前完整版本没有手册时，用同一产品名称下其它版本里最新一份。返回 MD5 列表。"""
     found = _imm_md5_one(prod_id, version)
     if found or not prod_id:
         return found
@@ -545,7 +586,7 @@ def _imm_md5(prod_id, version=""):
     product = db.session.get(Product, prod_id)
     name = (getattr(product, "name", None) or "").strip() if product else ""
     if not name:
-        return ""
+        return []
     sibling_ids = db.session.execute(
         select(Product.id).where(Product.name == name, Product.id != prod_id).order_by(Product.id.desc())
     ).scalars().all()
@@ -553,7 +594,25 @@ def _imm_md5(prod_id, version=""):
         found = _imm_md5_one(sibling_id, version)
         if found:
             return found
-    return ""
+    return []
+
+
+_MD5_TOKEN = re.compile(r"[a-fA-F0-9]{32}")
+
+
+def _md5_standard(values, existing=""):
+    """安装包 MD5 写成多行。手册里的全部写入，格子里已经手填、手册没有的也保留。"""
+    lines = []
+    for raw in values or []:
+        text = str(raw or "").strip()
+        if text and text not in lines:
+            lines.append(text)
+    for token in _MD5_TOKEN.findall(str(existing or "")):
+        if token not in lines:
+            lines.append(token)
+    if not lines:
+        return "安装包MD5码："
+    return "安装包MD5码：\n" + "\n".join(lines)
 
 
 def _ptr_chapter2_clauses(prod_id):
@@ -601,8 +660,23 @@ def _apply_ptr_clauses(content, prod_id, version=""):
     if not clauses:
         return content
     md5 = _imm_md5(prod_id, version)
-    standard = f"安装包MD5码：\n{md5}" if md5 else "安装包MD5码："
-    for section in content.get("sections") or []:
+    existing = ""
+    for section in _iter_sections(content):
+        if "软件技术要求" not in str(section.get("title") or ""):
+            continue
+        tables = section.get("tables") if isinstance(section.get("tables"), list) else []
+        if len(tables) < 2 or not isinstance(tables[1], list) or not tables[1]:
+            continue
+        header = [str(cell or "") for cell in (tables[1][0] if isinstance(tables[1][0], list) else [])]
+        col = next((i for i, name in enumerate(header) if "判定标准" in name), -1)
+        if col < 0:
+            continue
+        for row in tables[1][1:]:
+            if isinstance(row, list) and col < len(row) and str(row[col] or "").strip():
+                existing = str(row[col])
+                break
+    standard = _md5_standard(md5, existing)
+    for section in _iter_sections(content):
         if "软件技术要求" not in str(section.get("title") or ""):
             continue
         tables = section.get("tables") if isinstance(section.get("tables"), list) else []
@@ -713,6 +787,16 @@ def _inspect_sign_date(prod_id, version):
     ) or ""
 
 
+def _person_sign(name):
+    """有电子签名图时用图，否则用姓名。"""
+    from .serv_review_util import _sign_by_name
+
+    img = _sign_by_name(name) if name else ""
+    if str(img or "").startswith("data:image"):
+        return img
+    return name or ""
+
+
 def _apply_signoff(content, prod_id, version):
     """封面编审批、生效日期和修订记录：日期取时间线，编制人取 QA，审核人和批准人取管代。"""
     qa_name = _role_name(prod_id, ["QA"])
@@ -728,9 +812,9 @@ def _apply_signoff(content, prod_id, version):
                         continue
                     label = str(row[0] or "").strip()
                     if label == "编制人" and qa_name and len(row) > 1:
-                        row[1] = qa_name
+                        row[1] = _person_sign(qa_name)
                     elif label in ("审核人", "批准人") and deputy and len(row) > 1:
-                        row[1] = deputy
+                        row[1] = _person_sign(deputy)
                     if label in ("编制人", "审核人", "批准人") and sign_date and len(row) > 3:
                         row[3] = sign_date
                     elif label == "生效日期" and sign_date and len(row) > 1:
@@ -753,10 +837,79 @@ def _apply_signoff(content, prod_id, version):
     return content
 
 
+def _iter_sections(content):
+    def walk(nodes):
+        for node in nodes or []:
+            if not isinstance(node, dict):
+                continue
+            yield node
+            children = node.get("children")
+            if isinstance(children, list):
+                yield from walk(children)
+
+    yield from walk((content or {}).get("sections"))
+
+
+def _ensure_inspect_outline(content):
+    """补上第 5 章和第 6 章。外观、标签、说明书、软件技术要求归到第 6 章下，已写内容不动。"""
+    sections = content.get("sections") if isinstance(content, dict) else None
+    if not isinstance(sections, list):
+        return content
+
+    def titled(name):
+        return [index for index, section in enumerate(sections) if _plain_title(section.get("title")) == name]
+
+    if not titled("成品检验要求及说明"):
+        anchor = titled("检验条件")
+        at = anchor[0] + 1 if anchor else len(sections)
+        sections.insert(at, _sec("成品检验要求及说明", _INSPECT_REQUIREMENT))
+    else:
+        section = sections[titled("成品检验要求及说明")[0]]
+        if not str(section.get("body") or "").strip():
+            section["body"] = _INSPECT_REQUIREMENT
+
+    if not titled("检验项目、要求及方法"):
+        at = titled("成品检验要求及说明")[0] + 1
+        sections.insert(at, _sec("检验项目、要求及方法"))
+    chapter = sections[titled("检验项目、要求及方法")[0]]
+    children = chapter.get("children") if isinstance(chapter.get("children"), list) else []
+    chapter["children"] = children
+    have = {_plain_title(item.get("title")) for item in children if isinstance(item, dict)}
+    kept = []
+    for section in sections:
+        name = _plain_title(section.get("title"))
+        if section is not chapter and name in _INSPECT_UNDER_ITEMS and name not in have:
+            children.append(section)
+            have.add(name)
+            continue
+        kept.append(section)
+    content["sections"] = kept
+    return content
+
+
+def _ensure_risk_note(content):
+    """风险评估里补上上市前通知的说明。已经有这段的不重复插入。"""
+    for section in _iter_sections(content):
+        for table in section.get("tables") or []:
+            if not table or not isinstance(table[0], list) or str(table[0][0] or "").strip() != "风险评估":
+                continue
+            flat = "".join(str(cell or "") for row in table if isinstance(row, list) for cell in row)
+            if "上市前通知" in flat:
+                continue
+            row = [_RISK_NOTE, "<", "<"]
+            insert_at = len(table)
+            for index, item in enumerate(table):
+                if isinstance(item, list) and str(item[0] or "").startswith("变更是否产生新的风险"):
+                    insert_at = index
+                    break
+            table.insert(insert_at, row)
+    return content
+
+
 def _set_label(content, label, value):
     if not value:
         return
-    for section in content.get("sections") or []:
+    for section in _iter_sections(content):
         for table in section.get("tables") or []:
             for row in table:
                 if isinstance(row, list) and len(row) >= 2 and str(row[0] or "").strip() == label:
@@ -768,6 +921,8 @@ def apply_inspect_autofill(content, product, version="", kind=""):
         return content
     if kind not in ("inspect_spec", "inspect_record"):
         return content
+    if kind == "inspect_spec":
+        _ensure_inspect_outline(content)
     content = _apply_product(content, product)
     if kind == "inspect_spec":
         _apply_basis(content)
@@ -822,6 +977,7 @@ def _fill_inspect_record(content, product, version=""):
     md5 = _imm_md5(prod_id, version) if prod_id else ""
     note = str(getattr(product, "note", None) or "").strip()
     inspector = _inspect_person(prod_id, version) if prod_id else ""
+    auditor = _audit_person(prod_id, version) if prod_id else ""
     for section in content.get("sections") or []:
         for table in section.get("tables") or []:
             if not table or not isinstance(table[0], list):
@@ -838,14 +994,18 @@ def _fill_inspect_record(content, product, version=""):
                     row[3] = _model_checks(row[3], models)
                 if str(row[0] or "").startswith("检验依据") and basis_no:
                     row[0] = f"检验依据：{basis_no} 成品检验规程"
-                if str(row[0] or "") == "软件技术要求" and md5:
-                    row[1] = f"安装包MD5码：\n{md5}"
+                if str(row[0] or "") == "软件技术要求":
+                    row[1] = _md5_standard(md5, str(row[1] or "") if len(row) > 1 else "")
                 if str(row[0] or "") == "版本号识别" and (full or release):
                     row[1] = f"完整版本：{full}\n发布版本：{release}"
                 if str(row[0] or "").strip() == "备注" and note and len(row) > 1:
                     row[1] = note
+                if str(row[0] or "").startswith("检验设备信息") and len(row) > 1 and str(row[1] or "") == "<":
+                    row[1] = ""
                 if str(row[0] or "").startswith("检验人员") and inspector and len(row) > 1:
                     row[1] = inspector
+                if len(row) > 3 and str(row[2] or "").startswith("审核人员") and auditor:
+                    row[3] = auditor
     return content
 
 
@@ -858,18 +1018,31 @@ def _design_transfer_date(prod_id, version=""):
     return review_date(prod_id, ["设计转换"], timeline_rows_with_sibling(prod_id), version=version) or ""
 
 
-def _inspect_person(prod_id, version=""):
-    """检验人员取 QA（DQA 不算），日期优先成品检验记录，否则成品检验规程。"""
+def _inspect_sign_line(prod_id, version=""):
+    """日期优先成品检验记录，否则成品检验规程。"""
     from .serv_review_util import review_date, timeline_rows_with_sibling
 
-    name = _role_name(prod_id, ["QA"])
     rows = timeline_rows_with_sibling(prod_id)
-    sign_date = (
+    return (
         review_date(prod_id, ["成品检验记录"], rows, version=version)
         or review_date(prod_id, ["成品检验规程"], rows, version=version)
         or ""
     )
-    return "  ".join(part for part in (name, sign_date) if part)
+
+
+def _named_sign_line(name, sign_date):
+    sign = _person_sign(name) if name else ""
+    return "\n".join(part for part in (sign, sign_date) if part)
+
+
+def _inspect_person(prod_id, version=""):
+    """检验人员取 QA（DQA 不算）。有签名图时图和日期分行。"""
+    return _named_sign_line(_role_name(prod_id, ["QA"]), _inspect_sign_line(prod_id, version))
+
+
+def _audit_person(prod_id, version=""):
+    """审核人员取管理者代表或管代，日期与检验人员同一天。"""
+    return _named_sign_line(_role_name(prod_id, ["管理者代表", "管代"]), _inspect_sign_line(prod_id, version))
 
 
 # 变更影响检查表的活动 → DHF 文件名关键字。按这个顺序匹配，排除词用来避开反馈、模型需求这类旁支。
@@ -1097,8 +1270,19 @@ def _fill_change_reviewers(content, product, version=""):
                     _set_empty(row, 1, approver)
                     _set_empty(row, 4, when)
                 elif labels and labels[0] in ("变更负责人/完成日期", "质量部复核/日期", "产品部负责人确认/日期", "管理者代表批准/日期"):
-                    if sign_when and len(row) > 1:
-                        row[1] = sign_when
+                    who = {
+                        "变更负责人/完成日期": (_member_names(prod_id, ["变更负责人"]) or _member_names(prod_id, ["产品经理"]) or [""])[0],
+                        "质量部复核/日期": one.get("质量部负责人") or one.get("QA") or "",
+                        "产品部负责人确认/日期": one.get("申请部门负责人") or "",
+                        "管理者代表批准/日期": approver or "",
+                    }.get(labels[0], "")
+                    if len(row) > 1:
+                        current = str(row[1] or "").strip()
+                        date_only = bool(re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", current))
+                        if not current or date_only:
+                            row[1] = "  ".join(part for part in (who, sign_when) if part)
+                        elif sign_when and sign_when not in current:
+                            row[1] = f"{current}  {sign_when}"
     return content
 
 
@@ -1136,6 +1320,7 @@ def _ecr_nos_for_name(name):
 
 
 def _fill_change_close(content, product, version=""):
+    _ensure_risk_note(content)
     if product is None:
         return content
     name = getattr(product, "name", None) or ""

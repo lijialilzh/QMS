@@ -6,7 +6,6 @@
 import logging
 import os
 import re
-from collections import OrderedDict
 
 from openpyxl import load_workbook
 from sqlalchemy import select
@@ -19,6 +18,7 @@ from ..model.test_case import TestCase
 from ..model.test_set import TestSet
 from ..utils.sql_ctx import db
 from . import serv_review_util
+from .serv_test_set import multi_model_groups
 
 logger = logging.getLogger(__name__)
 
@@ -27,19 +27,19 @@ STAGE_META = {
         "title": "单元测试记录",
         "template": "unit_test_record_template.xlsx",
         "dhf_kw": "单元测试记录",
-        "date_kw": ["单元测试记录", "单元测试"],
+        "date_kw": ["单元测试记录"],
     },
     "集成测试": {
         "title": "集成测试记录",
         "template": "integration_test_record_template.xlsx",
         "dhf_kw": "集成测试记录",
-        "date_kw": ["集成测试记录", "集成测试"],
+        "date_kw": ["集成测试记录"],
     },
     "系统测试": {
         "title": "系统测试记录",
         "template": "system_test_record_template.xlsx",
         "dhf_kw": "系统测试记录",
-        "date_kw": ["系统测试记录", "系统测试"],
+        "date_kw": ["系统测试记录"],
     },
 }
 
@@ -385,17 +385,7 @@ class Server(object):
 
         cases = self.__cases(product_id, stage)
         models = self.__product_models(product)
-        groups = OrderedDict()
-        if models:
-            for model in models:
-                matched = [c for c in cases if (getattr(c, "sheet_name", None) or "").strip() == model]
-                groups[model] = matched if matched else list(cases)
-        else:
-            for c in cases:
-                sn = (getattr(c, "sheet_name", None) or "").strip() or meta["title"]
-                groups.setdefault(sn, []).append(c)
-            if not groups:
-                groups[meta["title"]] = []
+        groups = multi_model_groups(cases, models, fallback_title=meta["title"])
 
         wb = load_workbook(path)
         template = wb[wb.sheetnames[0]]

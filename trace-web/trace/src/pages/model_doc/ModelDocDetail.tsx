@@ -911,6 +911,7 @@ export default () => {
                 const fileKeywords = meta.keywords.concat(meta.title);
                 const fileDate = computeFileDate(tlRows, fileKeywords, version);
                 const coverDate = computeFileDate(tlRows, fileKeywords, version, true, true);
+                const revisionUsesLastDay = ["pd_003", "md_004", "md_007", "md_014"].includes(String(type || ""));
                 let out = fillBasicInfo(secs, {
                     name: prod.name,
                     version: prod.full_version,
@@ -925,7 +926,7 @@ export default () => {
                 }, replaceProduct);
                 out = fillRevision(out, {
                     fileDate,
-                    revisionDate: (ver) => computeFileDate(tlRows, fileKeywords, ver),
+                    revisionDate: (ver) => computeFileDate(tlRows, fileKeywords, ver, revisionUsesLastDay),
                     version,
                     reviser: writer || findRole("算法"),
                     approver,
@@ -1059,20 +1060,33 @@ export default () => {
 
     const active = findNode(data.sections, data.activeKey);
     const updateTables = (tables: any[]) => patchNode(data.activeKey, { tables });
+    const ownerField = (text: any) => {
+        const t = String(text ?? "");
+        if (t.startsWith("负责人/日期")) return "负责人/日期";
+        if (t.startsWith("预计完成日期")) return "预计完成日期";
+        return "";
+    };
     const setCell = (ti: number, r: number, ci: number, val: string, colSpan = 1, rowSpan = 1) => {
         const tables = (active.tables || []).map((tb: any[], i: number) => {
             if (i !== ti) return tb;
             const cs = Math.max(1, colSpan);
             const rs = Math.max(1, rowSpan);
             const crr = isCodeReviewChecklistGrid(tb);
+            const review = isReviewRecordGrid(tb);
+            const group = review ? (ownerField(val) || ownerField(tb[r]?.[ci])) : "";
             return tb.map((row: any[], ri: number) => {
-                if (ri < r || ri >= r + rs) return row;
+                if (group ? ri !== r : (ri < r || ri >= r + rs)) return row;
                 const next = [...row];
-                while (next.length < ci + cs) next.push("");
+                while (next.length < (group ? Math.max(next.length, ci + 1) : ci + cs)) next.push("");
                 return next.map((cell: any, cc: number) => {
+                    if (group) {
+                        if (cc === ci || ownerField(cell) === group) return val;
+                        return cell;
+                    }
                     if (cc < ci || cc >= ci + cs) return cell;
                     if (ri === r && cc === ci) return val;
                     if (crr) return "";
+                    if (review) return val;
                     return cell;
                 });
             });

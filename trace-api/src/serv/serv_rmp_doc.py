@@ -648,8 +648,13 @@ class Server(object):
                     w = 1
                     while c_idx + w < cols and not used[r_idx][c_idx + w] and plain(r_idx, c_idx + w) == val:
                         w += 1
+                    # 评审内容表每一行的「评审结论」勾选文字相同，不因此合成一格，与页面一致
+                    header = plain(0, c_idx)
+                    keep_each = merge_full_rows and (
+                        str(header).startswith("评审结论") or serv_review_util.is_review_check_line(val)
+                    )
                     h = 1
-                    while r_idx + h < n:
+                    while (not keep_each) and r_idx + h < n:
                         ok = True
                         for k in range(w):
                             if used[r_idx + h][c_idx + k] or plain(r_idx + h, c_idx + k) != val:

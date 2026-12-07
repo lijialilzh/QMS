@@ -5,10 +5,13 @@
 
 import logging
 import copy
+import base64
+import io
 from typing import List
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
@@ -40,14 +43,26 @@ def _write_text(paragraph, text, size=10.5, bold=False):
     docx_util.fonted_txt(paragraph, text, font_size=size, bold=bold)
 
 
+def _write_picture(paragraph, data_url, height=28):
+    raw = str(data_url or "")
+    b64 = raw.split(",", 1)[1] if "," in raw else ""
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    paragraph.add_run().add_picture(io.BytesIO(base64.b64decode(b64)), height=Pt(height))
+
+
 def _fill_cell(cell, text, bold=False):
     lines = str(text or "").split("\n")
     cell.text = ""
-    paragraph = cell.paragraphs[0]
-    _write_text(paragraph, lines[0], bold=bold)
-    for line in lines[1:]:
-        extra = cell.add_paragraph()
-        _write_text(extra, line, bold=bold)
+    for index, line in enumerate(lines):
+        paragraph = cell.paragraphs[0] if index == 0 else cell.add_paragraph()
+        if line.startswith("data:image"):
+            try:
+                _write_picture(paragraph, line)
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+                continue
+            except Exception:
+                logger.exception("质量文件签名图写入失败")
+        _write_text(paragraph, line, bold=bold)
     tc_pr = cell._tc.get_or_add_tcPr()
     for old in tc_pr.findall(qn("w:vAlign")):
         tc_pr.remove(old)
@@ -383,8 +398,19 @@ class Server(object):
             docx_util.fonted_txt(para, text, font_size=size, bold=True)
 
         def write_tables(node):
-            for table in node.get("tables") or []:
+            tables = [table for table in (node.get("tables") or []) if isinstance(table, list)]
+            for index, table in enumerate(tables):
+                if index:
+                    document.add_paragraph("")
                 _write_table(document, table)
+            for image in node.get("images") or []:
+                if not str(image or "").startswith("data:image"):
+                    continue
+                try:
+                    para = document.add_paragraph()
+                    _write_picture(para, image, height=120)
+                except Exception:
+                    logger.exception("质量文件章节图片写入失败")
 
         def write_body(node, number, level=1):
             name = str(node.get("title") or "").strip()

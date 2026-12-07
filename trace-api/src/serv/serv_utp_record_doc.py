@@ -193,13 +193,23 @@ class Server(object):
             rows.append([rng, rng, fn, fn, PASS_EMPTY, PASS_EMPTY, "", ""])
         return rows
 
-    def __cases_for_model(self, all_cases: List[TestCase], model: str) -> List[TestCase]:
+    def __cases_for_model(self, all_cases: List[TestCase], model: str, models: List[str] = None) -> List[TestCase]:
+        """sheet 名对上某个型号时，这一份只用该型号自己的用例，不把其它型号和全型号抄进来。
+        没有任何 sheet 对上型号时，仍用全部用例（导入文件没有按型号拆开）。"""
         model = (model or "").strip()
-        named = [c for c in all_cases if (getattr(c, "sheet_name", None) or "").strip()]
-        if not named:
-            return list(all_cases)
-        hit = [c for c in all_cases if (getattr(c, "sheet_name", None) or "").strip() == model]
-        return hit if hit else list(all_cases)
+        names = []
+        for raw in list(models or []) + [model]:
+            name = str(raw or "").strip()
+            if name and name not in names:
+                names.append(name)
+        model_set = set(names)
+
+        def sheet(c):
+            return (getattr(c, "sheet_name", None) or "").strip()
+
+        if model_set and any(sheet(c) in model_set for c in all_cases):
+            return [c for c in all_cases if sheet(c) == model]
+        return list(all_cases)
 
     @staticmethod
     def __result_map(grid: list) -> dict:
@@ -234,7 +244,7 @@ class Server(object):
         models = self.__model_names(prod_id, product)
         use_model = (model or "").strip() or (models[0] if models else "")
         all_cases = self.__user_test_cases(prod_id)
-        cases = self.__cases_for_model(all_cases, use_model)
+        cases = self.__cases_for_model(all_cases, use_model, models)
         item_rows = self.__case_item_rows(cases)
         for s in (content.get("sections") or []):
             tables = s.get("tables") or []
@@ -826,9 +836,9 @@ class Server(object):
         rows: List[UtpRecordDocObj] = [self.__to_obj(doc, product) for doc, product in db.session.execute(sql).all()]
         return Resp.resp_ok(data=Page(total=total, rows=rows, page_index=page_index, page_size=page_size))
 
-    def __build_export_grid(self, base_grid: list, product: Product, model: str, tester: str, all_cases: List[TestCase]) -> list:
+    def __build_export_grid(self, base_grid: list, product: Product, model: str, tester: str, all_cases: List[TestCase], models: List[str] = None) -> list:
         grid = copy.deepcopy(base_grid)
-        cases = self.__cases_for_model(all_cases, model)
+        cases = self.__cases_for_model(all_cases, model, models)
         item_rows = self.__case_item_rows(cases)
         grid = self.__apply_item_rows(grid, item_rows)
         # 填型号 / 测试人员
@@ -1038,7 +1048,7 @@ class Server(object):
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zf:
             for model in models:
                 for tester in testers:
-                    grid = self.__build_export_grid(base_grid, product, model, tester, all_cases)
+                    grid = self.__build_export_grid(base_grid, product, model, tester, all_cases, models)
                     buf = io.BytesIO()
                     self.__write_docx(buf, obj.file_no or "", grid)
                     safe = lambda s: re.sub(r'[\\/:*?"<>|]+', "_", str(s or "").strip())
