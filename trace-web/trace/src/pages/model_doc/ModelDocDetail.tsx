@@ -29,18 +29,17 @@ import { syncDocVersionFields, timelineCellMatchesVersion, writeRevisionDates } 
 let _seq = 0;
 const genKey = () => `n${Date.now().toString(36)}_${(_seq++).toString(36)}`;
 
-const LATEST_COVER_TYPES = new Set(["pd_003", "md_004", "md_007", "md_014", "md_021"]);
-
-const computeFileDate = (rows: any[], keywords: string[], version?: string, latest = false): string => {
+const computeFileDate = (rows: any[], keywords: string[], version?: string, latest = false, preferReview = false): string => {
     const num = (v: any) => parseInt(String(v ?? "").replace(/[^\d]/g, ""), 10);
     const kws = (keywords || []).filter(Boolean);
-    const matches = (rows || []).filter((r: any) =>
-        (r.row_type || "date") === "date" && Object.values(r.cells || {}).some((v: any) => timelineCellMatchesVersion(String(v || ""), kws, version))
-    );
-    if (!matches.length) return "";
+    const hitCells = (r: any) => Object.values(r.cells || {}).map((v: any) => String(v || "")).filter((v) => timelineCellMatchesVersion(v, kws, version));
+    const matches = (rows || []).filter((r: any) => (r.row_type || "date") === "date" && hitCells(r).length);
+    const review = preferReview ? matches.filter((r: any) => hitCells(r).some((v) => v.includes("评审"))) : [];
+    const pool = review.length ? review : matches;
+    if (!pool.length) return "";
     const key = (r: any) => num(r.year) * 10000 + num(r.month) * 100 + (num(r.day) || 0);
-    let best = matches[0];
-    matches.forEach((r: any) => {
+    let best = pool[0];
+    pool.forEach((r: any) => {
         if (latest ? key(r) > key(best) : key(r) < key(best)) best = r;
     });
     return `${num(best.year)}年${num(best.month)}月${num(best.day)}日`;
@@ -48,7 +47,7 @@ const computeFileDate = (rows: any[], keywords: string[], version?: string, late
 
 const toDottedDate = (s: string): string => {
     const m = String(s || "").match(/(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日/);
-    if (m) return `${m[1]}.${Number(m[2])}.${Number(m[3])}`;
+    if (m) return `${m[1]}.${String(Number(m[2])).padStart(2, "0")}.${String(Number(m[3])).padStart(2, "0")}`;
     return String(s || "").trim();
 };
 
@@ -911,9 +910,7 @@ export default () => {
                 const approver = findRole("研发负责人");
                 const fileKeywords = meta.keywords.concat(meta.title);
                 const fileDate = computeFileDate(tlRows, fileKeywords, version);
-                const coverDate = LATEST_COVER_TYPES.has(type)
-                    ? computeFileDate(tlRows, fileKeywords, version, true)
-                    : fileDate;
+                const coverDate = computeFileDate(tlRows, fileKeywords, version, true, true);
                 let out = fillBasicInfo(secs, {
                     name: prod.name,
                     version: prod.full_version,
@@ -921,7 +918,7 @@ export default () => {
                     scope: prod.scope,
                 }, replaceProduct);
                 out = fillCover(out, {
-                    date: coverDate,
+                    date: toDottedDate(coverDate),
                     编制人: signOr(writer),
                     审核人: signOr(reviewer),
                     批准人: signOr(approver),

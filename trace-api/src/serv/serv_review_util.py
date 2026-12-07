@@ -1034,16 +1034,26 @@ def _dhf_name_excluded(name, exclude_fragments=()):
     return any(frag and frag in txt for frag in (exclude_fragments or ()))
 
 
+def _dhf_core_name(name):
+    """去掉名称里的括号说明，如「数据标注需求（含评审记录）」→「数据标注需求」。"""
+    return re.sub(r"（[^）]*）|\([^)]*\)", "", str(name or "")).strip()
+
+
 def _dhf_match_score(name, keyword):
     txt = str(name or "").strip()
     kw = str(keyword or "").strip()
-    if txt == kw:
+    core = _dhf_core_name(txt)
+    if txt == kw or core == kw:
         return 0
     if txt.endswith("说明") and kw in txt:
         return 1
     if "说明" in txt and kw in txt:
         return 2
-    return 10
+    if core.endswith(kw) or txt.endswith(kw):
+        return 8
+    if kw in core or kw in txt:
+        return 20
+    return 50
 
 
 def _normalize_dhf_code(code):

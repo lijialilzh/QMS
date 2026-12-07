@@ -15,8 +15,11 @@ logger = logging.getLogger(__name__)
 def _ensure_docs(prod_id, name):
     # 建模型记录失败不影响导航模块本身的保存。
     from .serv_model_doc import ensure_nav_module_docs
+    from .serv_data_doc import ensure_anno_rule_docs
     try:
-        if ensure_nav_module_docs(prod_id, name):
+        made = ensure_nav_module_docs(prod_id, name)
+        made += ensure_anno_rule_docs(prod_id)
+        if made:
             db.session.commit()
     except Exception:
         logger.exception("")

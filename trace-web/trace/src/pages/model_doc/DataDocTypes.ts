@@ -66,11 +66,21 @@ export const getDataDocGroupTypes = (type?: string): string[] =>
 
 /** 按章节模块各一份的记录：人员培训 / 试标注 / 标注记录，类型为 dd_00x_m{章节模块id}，规则同肺叶分割那份。 */
 export type ModuleRecordGroup = "dd_005" | "dd_008" | "dd_009";
+const ANNO_RULE_RE = /^md_002_01_m(\d+)$/;
 const MODULE_RECORD_RE = /^(dd_005|dd_008|dd_009)_m(\d+)$/;
 const MODULE_RECORD_BASE: Record<ModuleRecordGroup, string> = { dd_005: "dd_005_02", dd_008: "dd_008_02", dd_009: "dd_009_02" };
 const MODULE_RECORD_SUFFIX: Record<ModuleRecordGroup, string> = { dd_005: "人员培训记录", dd_008: "试标注记录", dd_009: "标注记录" };
 
 export const isModuleRecordGroup = (type?: string): type is ModuleRecordGroup => !!type && type in MODULE_RECORD_BASE;
+
+export const isAnnoRuleType = (type?: string) => ANNO_RULE_RE.test(type || "");
+
+export const annoRuleChapterId = (type?: string): number => {
+    const m = ANNO_RULE_RE.exec(type || "");
+    return m ? Number(m[1]) : 0;
+};
+
+export const annoRuleType = (chapterId: number) => `md_002_01_m${chapterId}`;
 
 export const isModuleRecordType = (type?: string) => MODULE_RECORD_RE.test(type || "");
 
@@ -118,6 +128,7 @@ export const examModuleQuery = (group: string, chapterId: number) =>
 
 /** 按模块建的记录归到肺叶分割那份的类型（表头、填写规则相同）。考核记录归到它建档时选定的模板。 */
 export const baseDataDocType = (type?: string) => {
+    if (isAnnoRuleType(type)) return "md_002_01";
     const g = moduleRecordGroup(type);
     if (g) return MODULE_RECORD_BASE[g];
     const m = EXAM_RE.exec(type || "");
@@ -134,7 +145,8 @@ export const getDataDocGroupQuery = (type?: string): string => {
 
 /** 菜单 key / 高亮用：子类型归一到分组 key，其余原样返回。 */
 export const getDataDocMenuKey = (type?: string) =>
-    moduleRecordGroup(type) || examGroupOfType(type) || DATA_DOC_TYPE_GROUP[type || ""] || type || "";
+    (isAnnoRuleType(type) ? "md_002_01" : "")
+    || moduleRecordGroup(type) || examGroupOfType(type) || DATA_DOC_TYPE_GROUP[type || ""] || type || "";
 
 /** 列表页路径：分组子类型归一到分组入口。 */
 export const getDataDocListType = (type?: string) => getDataDocMenuKey(type);
@@ -145,6 +157,7 @@ export const getDataDocNavTitle = (type?: string) => {
     if (isDataDocGroup(type)) return DATA_DOC_GROUPS[type].title;
     const g = moduleRecordGroup(type) || examGroupOfType(type);
     if (g && DATA_DOC_GROUPS[g]) return DATA_DOC_GROUPS[g].title;
+    if (isAnnoRuleType(type)) return DATA_DOC_TYPES.md_002_01.title;
     return DATA_DOC_TYPES[type || ""]?.title || "数据文件";
 };
 
@@ -199,6 +212,7 @@ export const isDataRecordDocType = (type?: string) =>
 
 /** 按模块建的记录这里只有通用标题；带模块名的标题在文档封面章节里。 */
 export const getDataDocMeta = (type?: string) => {
+    if (isAnnoRuleType(type)) return DATA_DOC_TYPES.md_002_01;
     const g = moduleRecordGroup(type) || examGroupOfType(type);
     if (g) return { title: DATA_DOC_GROUPS[g].title, keywords: [DATA_DOC_GROUPS[g].title] };
     return DATA_DOC_TYPES[type || ""] || { title: "数据文件", keywords: [] as string[] };

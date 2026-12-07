@@ -112,6 +112,11 @@ ENV_CHECK_GROUPS = {
 
 
 # 按章节模块各一份的人员培训/试标注/标注记录：dd_00x_m{章节模块id}，模板与规则同肺叶分割那份。
+# 数据标注规则按导航模块各一份：md_002_01_m{章节模块id}。模板仍是肺栓塞那份，封面标题换成「模块名数据标注规则」。
+ANNO_RULE_RE = re.compile(r"^md_002_01_m(\d+)$")
+ANNO_RULE_BASE = "md_002_01"
+ANNO_RULE_SUFFIX = "数据标注规则"
+
 MODULE_RECORD_RE = re.compile(r"^(dd_005|dd_008|dd_009)_m(\d+)$")
 MODULE_RECORD_BASE = {"dd_005": "dd_005_02", "dd_008": "dd_008_02", "dd_009": "dd_009_02"}
 MODULE_RECORD_SUFFIX = {"dd_005": "人员培训记录", "dd_008": "试标注记录", "dd_009": "标注记录"}
@@ -141,6 +146,11 @@ def set_record_title_row(content, title):
             if isinstance(tb, list) and tb and isinstance(tb[0], list) and tb[0] \
                     and str(tb[0][0] or "").strip().endswith(("人员培训记录", "试标注记录", "标注记录")):
                 tb[0][0] = title
+
+
+def anno_rule_chapter_id(doc_type):
+    m = ANNO_RULE_RE.match(str(doc_type or ""))
+    return int(m.group(1)) if m else None
 
 
 def module_record_parts(doc_type):
@@ -226,6 +236,8 @@ def resolve_exam_alias(doc_type, prod_id):
 
 
 def base_doc_type(doc_type):
+    if anno_rule_chapter_id(doc_type) is not None:
+        return ANNO_RULE_BASE
     parts = module_record_parts(doc_type)
     if parts:
         return MODULE_RECORD_BASE[parts[0]]
@@ -277,7 +289,80 @@ def ensure_module_records(prod_id, chapter_id):
     return made
 
 
+def _anno_rule_chapter(doc_type):
+    cid = anno_rule_chapter_id(doc_type)
+    if cid is None:
+        return None
+    return db.session.execute(select(ProdAlgoChapter).where(ProdAlgoChapter.id == cid)).scalars().first()
+
+
+def ensure_anno_rule_docs(prod_id):
+    """每个导航模块一份数据标注规则。已有的不带模块编号的那条，归到名称里含「肺栓塞」的导航模块。调用方负责 commit。"""
+    from ..model.prod_algo_module import ProdAlgoModule
+    if not prod_id:
+        return 0
+    nav_names = [
+        str(n or "").strip()
+        for n in db.session.execute(
+            select(ProdAlgoModule.name).where(ProdAlgoModule.prod_id == prod_id)
+        ).scalars().all()
+        if str(n or "").strip()
+    ]
+    if not nav_names:
+        return 0
+    chapters = db.session.execute(
+        select(ProdAlgoChapter).where(ProdAlgoChapter.prod_id == prod_id, ProdAlgoChapter.name.in_(nav_names))
+        .order_by(ProdAlgoChapter.sort_order.asc(), ProdAlgoChapter.id.asc())
+    ).scalars().all()
+    seen = set()
+    ordered = []
+    for ch in chapters:
+        name = str(ch.name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        ordered.append(ch)
+    if not ordered:
+        return 0
+    made = 0
+    legacy = db.session.execute(
+        select(DataDoc).where(DataDoc.product_id == prod_id, DataDoc.doc_type == ANNO_RULE_BASE)
+        .order_by(DataDoc.id.asc())
+    ).scalars().first()
+    if legacy:
+        best = next((ch for ch in ordered if "肺栓塞" in str(ch.name or "")), ordered[0] if len(ordered) == 1 else None)
+        if best is not None:
+            target = f"{ANNO_RULE_BASE}_m{best.id}"
+            taken = db.session.execute(
+                select(DataDoc.id).where(DataDoc.product_id == prod_id, DataDoc.doc_type == target)
+            ).first()
+            if not taken:
+                legacy.doc_type = target
+                made += 1
+                db.session.flush()
+    for ch in ordered:
+        doc_type = f"{ANNO_RULE_BASE}_m{ch.id}"
+        hit = db.session.execute(
+            select(DataDoc.id).where(DataDoc.product_id == prod_id, DataDoc.doc_type == doc_type)
+        ).first()
+        if hit:
+            continue
+        row = DataDoc(product_id=prod_id, doc_type=doc_type, version="A0", change_log="按算法模块自动建档")
+        row.file_no = serv_review_util.resolve_doc_file_no(prod_id, None, "A0", ANNO_RULE_BASE) or None
+        row.content = Server()._Server__default_content(doc_type, prod_id)
+        try:
+            with db.session.begin_nested():
+                db.session.add(row)
+            made += 1
+        except Exception:
+            logger.exception("")
+    return made
+
+
 def doc_title(doc_type):
+    if anno_rule_chapter_id(doc_type) is not None:
+        name = str(getattr(_anno_rule_chapter(doc_type), "name", "") or "").strip()
+        return f"{name}{ANNO_RULE_SUFFIX}" if name else ANNO_RULE_SUFFIX
     parts = module_record_parts(doc_type)
     if parts:
         ch = module_record_chapter(doc_type)
@@ -293,6 +378,12 @@ def doc_title(doc_type):
 
 
 def doc_keywords(doc_type):
+    if anno_rule_chapter_id(doc_type) is not None:
+        kws = list((DOC_META.get(ANNO_RULE_BASE) or {}).get("keywords") or [])
+        title = doc_title(doc_type)
+        if title and title not in kws:
+            kws.append(title)
+        return kws or [title]
     parts = module_record_parts(doc_type)
     if parts:
         return [MODULE_RECORD_GENERIC[parts[0]], doc_title(doc_type)]
@@ -496,14 +587,40 @@ class Server(object):
             out.append(row)
         return out
 
+    @staticmethod
+    def __anno_rule_content(content, doc_type):
+        """封面标题换成「模块名数据标注规则」。评审表题同样换成该模块。正文不改。"""
+        title = doc_title(doc_type)
+        banner = f"评审记录（{title}）"
+
+        def walk(nodes):
+            for n in nodes or []:
+                if not isinstance(n, dict):
+                    continue
+                if n.get("ref_type") == "cover":
+                    n["title"] = title
+                for tb in n.get("tables") or []:
+                    if not (isinstance(tb, list) and tb and isinstance(tb[0], list) and "评审记录" in str(tb[0][0] or "")):
+                        continue
+                    row = tb[0]
+                    if isinstance(row, list):
+                        for i in range(len(row)):
+                            row[i] = banner
+                walk(n.get("children") or [])
+
+        walk((content or {}).get("sections") or [])
+        return content
+
     def __default_content(self, doc_type, product_id=None):
         base = base_doc_type(doc_type)
         raw = DEFAULT_CONTENTS.get(base)
         content = copy.deepcopy(raw) if raw else _empty_template(doc_type)
-        if base != doc_type:
+        if base != doc_type and (module_record_parts(doc_type) or exam_parts(doc_type)):
             self.__module_record_content(content, doc_type)
         self.__drop_product_info(content)
         self.__ensure_review_annex(content, base)
+        if anno_rule_chapter_id(doc_type) is not None:
+            self.__anno_rule_content(content, doc_type)
         if doc_type in ENV_DOC_TYPES:
             self.__complete_env_maint_chapter(content, doc_type)
         if doc_type == "dd_007":
@@ -938,8 +1055,10 @@ class Server(object):
         if (row.doc_type or "") == "md_003":
             self.__fill_md003_chapters(obj.content, row.product_id)
             self.__apply_md003_qty(obj.content, row.product_id)
-        fill_chapter_images(obj.content, row.doc_type or "")
+        fill_chapter_images(obj.content, base_doc_type(row.doc_type or ""))
         self.__fill_cover_meta(obj.content, obj.version)
+        if anno_rule_chapter_id(row.doc_type) is not None:
+            self.__anno_rule_content(obj.content, row.doc_type)
         if module_record_parts(row.doc_type):
             # 标题跟着算法模块名走，模块改名后打开即是新名称。
             title = doc_title(row.doc_type)
@@ -966,10 +1085,14 @@ class Server(object):
             obj.product_version = product.full_version
             obj.product_full_version = product.full_version
             obj.product_type_code = product.type_code
-            if not (obj.file_no or "").strip():
-                resolved = serv_review_util.resolve_doc_file_no(product.id, obj.file_no, obj.version, key)
-                if resolved:
-                    obj.file_no = resolved
+            resolved = serv_review_util.resolve_doc_file_no(product.id, "", obj.version, key)
+            stored = (obj.file_no or "").strip()
+            parts = stored.split("-")
+            token = parts[2] if len(parts) >= 3 and parts[0].upper() == "TX" and parts[1].upper() == "TF" else ""
+            prod_code = (getattr(product, "product_code", "") or "").strip()
+            # 空编号按 DHF 带出。已存编号的产品代号不是当前产品代码（如模板里的 RUS）时，按本类型重新取，避免「数据标注需求」沿用「反馈」的编号。
+            if resolved and (not stored or (token and prod_code and token != prod_code)):
+                obj.file_no = resolved
         obj.file_no = sync_file_no_version(obj.file_no or "", getattr(row, "version", None) or "") or obj.file_no
         return obj
 
@@ -1025,7 +1148,8 @@ class Server(object):
             return self.__default_content(doc_type, product_id=product_id)
         out = {"sections": [self.__normalize_node(s) for s in content["sections"]]}
         self.__drop_product_info(out)
-        self.__ensure_review_annex(out, doc_type)
+        annex_type = base_doc_type(doc_type) if anno_rule_chapter_id(doc_type) is not None else doc_type
+        self.__ensure_review_annex(out, annex_type)
         if doc_type == "dd_006":
             self.__flatten_dd006_process(out)
         if doc_type == "md_003":
@@ -1363,7 +1487,7 @@ class Server(object):
             walk(sections)
             self.__rebuild_env_checks(content, info)
         self.__fill_cover_meta(content, obj.version)
-        key = obj.doc_type or ""
+        key = ANNO_RULE_BASE if anno_rule_chapter_id(obj.doc_type) is not None else (obj.doc_type or "")
         cover = info.get("env_cover_date") or serv_review_util.cover_date(prod_id, key, obj.version)
         serv_review_util.fill_cover_dates(
             content, cover,
@@ -1374,7 +1498,7 @@ class Server(object):
         if key == "md_003":
             self.__fill_md003_chapters(content, prod_id)
             self.__apply_md003_qty(content, prod_id)
-        fill_chapter_images(content, key)
+        fill_chapter_images(content, base_doc_type(key))
         return content
 
     def __collect_autofill(self, prod_id, product, doc_version, doc_type):
@@ -1881,6 +2005,17 @@ class Server(object):
                 ch = _exam_chapter(exam_parts(doc_type)[1])
                 if not ch or ch.prod_id != form.product_id:
                     return Resp.resp_err(msg="该算法模块不属于所选产品")
+            elif anno_rule_chapter_id(doc_type) is not None:
+                from ..model.prod_algo_module import ProdAlgoModule
+                ch = _anno_rule_chapter(doc_type)
+                nav = ch and db.session.execute(
+                    select(ProdAlgoModule.id).where(
+                        ProdAlgoModule.prod_id == form.product_id,
+                        ProdAlgoModule.name == str(ch.name or "").strip(),
+                    )
+                ).first()
+                if not ch or ch.prod_id != form.product_id or not nav:
+                    return Resp.resp_err(msg="该算法模块不属于所选产品")
             elif doc_type not in DOC_META:
                 return Resp.resp_err(msg=ts("msg_err_param"))
             if self.__exists(form.product_id, doc_type, form.version):
@@ -1889,7 +2024,8 @@ class Server(object):
             payload["doc_type"] = doc_type
             row = DataDoc(**payload)
             row.id = None
-            row.file_no = serv_review_util.resolve_doc_file_no(form.product_id, form.file_no, form.version, doc_type) or None
+            no_key = ANNO_RULE_BASE if anno_rule_chapter_id(doc_type) is not None else doc_type
+            row.file_no = serv_review_util.resolve_doc_file_no(form.product_id, form.file_no, form.version, no_key) or None
             row.content = self.__normalize_content(row.content, doc_type, product_id=form.product_id)
             db.session.add(row)
             db.session.commit()
@@ -1905,7 +2041,9 @@ class Server(object):
             if not fromdoc:
                 return Resp.resp_err(msg=ts("msg_obj_null"))
             target_pid = product_id or fromdoc.product_id
-            if target_pid != fromdoc.product_id and (module_record_parts(fromdoc.doc_type) or exam_parts(fromdoc.doc_type)):
+            if target_pid != fromdoc.product_id and (
+                module_record_parts(fromdoc.doc_type) or exam_parts(fromdoc.doc_type) or anno_rule_chapter_id(fromdoc.doc_type) is not None
+            ):
                 return Resp.resp_err(msg="按算法模块建的记录不能复制到其它产品")
             all_versions = db.session.execute(
                 select(DataDoc.version).where(DataDoc.product_id == target_pid, DataDoc.doc_type == fromdoc.doc_type)
@@ -1927,7 +2065,10 @@ class Server(object):
                 version=version,
                 file_no=sync_file_no_version(
                     (fromdoc.file_no or "").strip()
-                    or serv_review_util.resolve_doc_file_no(target_pid, "", version, fromdoc.doc_type)
+                    or serv_review_util.resolve_doc_file_no(
+                        target_pid, "", version,
+                        ANNO_RULE_BASE if anno_rule_chapter_id(fromdoc.doc_type) is not None else fromdoc.doc_type,
+                    )
                     or "",
                     version,
                 ) or None,
@@ -2072,6 +2213,24 @@ class Server(object):
                              doc_type: str = None, doc_type_prefix: str = None, doc_types: str = None,
                              page_index: int = 0, page_size: int = 10):
         wheres = []
+        rule_types = [t.strip() for t in (doc_types or "").split(",") if t.strip()]
+        wants_rules = doc_type == ANNO_RULE_BASE or any(
+            t == ANNO_RULE_BASE or t.startswith("md_002_01_m") for t in rule_types
+        )
+        if wants_rules:
+            try:
+                from ..model.prod_algo_module import ProdAlgoModule
+                pids = [product_id] if product_id else [
+                    pid for pid in db.session.execute(select(ProdAlgoModule.prod_id).distinct()).scalars().all() if pid
+                ]
+                made = 0
+                for pid in pids:
+                    made += ensure_anno_rule_docs(pid)
+                if made:
+                    db.session.commit()
+            except Exception:
+                logger.exception("")
+                db.session.rollback()
         if doc_type:
             wheres.append(DataDoc.doc_type == doc_type)
         if doc_type_prefix:

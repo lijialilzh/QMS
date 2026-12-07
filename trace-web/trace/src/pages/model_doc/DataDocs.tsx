@@ -15,6 +15,7 @@ import {
     isDataDocGroup, getDataDocNavTitle, getDataDocGroupTypes, getDataDocGroupQuery,
     isModuleRecordGroup, isModuleRecordType, moduleRecordChapterId, moduleRecordType, ModuleRecordGroup,
     isExamGroup, isExamModuleType, examModuleChapterId, examAliasType, examModuleQuery, ExamGroup,
+    isAnnoRuleType, annoRuleChapterId, annoRuleType,
 } from "./DataDocTypes";
 import { sanitizeListQuery, isAllProductId } from "../doc_shared/sanitizeListQuery";
 import "../risk_mgmt/RiskMgmtDocs.less";
@@ -76,6 +77,7 @@ export default () => {
     const recordGroup: ModuleRecordGroup | null = isModuleRecordGroup(type) ? type : null;
     const examGroup: ExamGroup | null = isExamGroup(type) ? type : null;
     const perModule = !!recordGroup || !!examGroup;
+    const ruleList = type === "md_002_01";
     const [queryForm] = Form.useForm();
     const [addForm] = Form.useForm();
     const [data, dispatch] = useData({
@@ -112,11 +114,21 @@ export default () => {
         const list: { id: number; name: string }[] = chaptersByProduct[String(pid)] || [];
         return list.map((c) => ({ value: `m${c.id}`, label: c.name }));
     };
+    const chaptersOf = (pid: any) => {
+        if (isAllProductId(pid)) {
+            return Object.values(chaptersByProduct).flat() as { id: number; name: string }[];
+        }
+        return (chaptersByProduct[String(pid)] || []) as { id: number; name: string }[];
+    };
+    const navChapterOptions = (pid: any) => {
+        const names = new Set(modulesByProduct[String(pid)] || []);
+        return chaptersOf(pid).filter((c) => names.has(c.name)).map((c) => ({ value: `m${c.id}`, label: c.name }));
+    };
     const navModules = (pid: any) => (perModule || isAllProductId(pid)) ? [] : (modulesByProduct[String(pid)] || []);
     const selectedModules = navModules(productId);
     const addModules = navModules(addProductId);
     useEffect(() => {
-        if (!isGroup) {
+        if (!isGroup && !ruleList) {
             dispatch({ modulesByProduct: {}, chaptersByProduct: {} });
             return;
         }
@@ -124,7 +136,7 @@ export default () => {
             const rows = res && res.code === ApiAlgo.C_OK ? (res.data?.rows || []) : [];
             dispatch({ modulesByProduct: namesByProduct(rows) });
         }).catch(() => dispatch({ modulesByProduct: {} }));
-        if (!perModule) {
+        if (!perModule && !ruleList) {
             dispatch({ chaptersByProduct: {} });
             return;
         }
@@ -147,7 +159,7 @@ export default () => {
     useEffect(() => {
         Api.list_data_doc({
             ...sanitizeListQuery({ product_id: productId }),
-            ...(isGroup ? { doc_types: groupQuery } : { doc_type: type }),
+            ...(isGroup ? { doc_types: groupQuery } : ruleList ? { doc_types: "md_002_01,md_002_01_m*" } : { doc_type: type }),
             page_index: 0,
             page_size: 10000,
         }).then((res: any) => {
@@ -185,6 +197,17 @@ export default () => {
         } else {
             req.doc_type = type;
         }
+        if (ruleList) {
+            delete req.doc_type;
+            delete req.doc_types;
+            if (moduleRaw === LEGACY_MODULE) {
+                req.doc_type = "md_002_01";
+            } else if (moduleChapter) {
+                req.doc_type = annoRuleType(moduleChapter);
+            } else {
+                req.doc_types = "md_002_01,md_002_01_m*";
+            }
+        }
         Api.list_data_doc(req).then((res: any) => {
             if (res.code === Api.C_OK) {
                 dispatch({ loading: false, total: res.data.total, rows: res.data.rows || [], pageIndex, pageSize });
@@ -214,7 +237,12 @@ export default () => {
         addForm.validateFields().then((values) => {
             dispatch({ adding: true });
             let docType = type;
-            if (isGroup) {
+            if (ruleList) {
+                const raw = values.module;
+                if (typeof raw === "string" && /^m\d+$/.test(raw)) {
+                    docType = annoRuleType(Number(raw.slice(1)));
+                }
+            } else if (isGroup) {
                 const raw = values.module;
                 if (recordGroup && typeof raw === "string" && /^m\d+$/.test(raw)) {
                     docType = moduleRecordType(recordGroup, Number(raw.slice(1)));
@@ -340,17 +368,23 @@ export default () => {
     const columns: any[] = [
         { title: ts("product.name"), dataIndex: "product_name", width: "14%" },
         { title: ts("product.version"), dataIndex: "product_full_version", width: "9%" },
-        ...(isGroup ? [{
+        ...(isGroup || ruleList ? [{
             title: "算法模块",
             dataIndex: "doc_type",
             width: "12%",
             render: (value: string, row: any) => {
-                const chapterId = isModuleRecordType(value)
-                    ? moduleRecordChapterId(value)
-                    : isExamModuleType(value) ? examModuleChapterId(value) : 0;
-                const name = chapterId
-                    ? (chapterNameById[chapterId] || "已删除的模块")
-                    : perModule ? "未对应模块" : moduleNameOf(groupTypes, modulesByProduct[String(row.product_id)] || [], value);
+                const chapterId = isAnnoRuleType(value)
+                    ? annoRuleChapterId(value)
+                    : isModuleRecordType(value)
+                        ? moduleRecordChapterId(value)
+                        : isExamModuleType(value) ? examModuleChapterId(value) : 0;
+                const chapterName = chapterId ? chapterNameById[chapterId] : "";
+                const navNames = modulesByProduct[String(row.product_id)] || [];
+                const name = ruleList
+                    ? (!chapterId ? "未对应模块" : !chapterName ? "已删除的模块" : navNames.includes(chapterName) ? chapterName : `${chapterName}（非导航）`)
+                    : chapterId
+                        ? (chapterName || "已删除的模块")
+                        : perModule ? "未对应模块" : moduleNameOf(groupTypes, navNames, value);
                 return (
                     <span
                         title={name}
@@ -442,14 +476,17 @@ export default () => {
                                 />
                             </Form.Item>
                         </Col>
-                        {isGroup && (
+                        {(isGroup || ruleList) && (
                             <Col>
                                 <Form.Item label="算法模块" name="module">
                                     <Select
                                         placeholder="全部模块"
                                         allowClear
                                         style={{ minWidth: 150 }}
-                                        options={[
+                                        options={ruleList ? [
+                                            ...chaptersOf(productId).map((c) => ({ value: `m${c.id}`, label: c.name })),
+                                            { value: LEGACY_MODULE, label: "未对应模块" },
+                                        ] : [
                                             ...selectedModules.map((name: string, i: number) => ({ value: i as any, label: name })),
                                             ...extraModuleOptions(productId),
                                             ...(perModule ? [{ value: LEGACY_MODULE, label: "未对应模块" }] : []),
@@ -476,7 +513,7 @@ export default () => {
                     <Button type="primary" onClick={() => {
                         addForm.resetFields();
                         addForm.setFieldValue("version", "A0");
-                        addForm.setFieldValue("module", 0);
+                        addForm.setFieldValue("module", ruleList ? undefined : 0);
                         dispatch({ dlgType: DlgTypes.add });
                         loadProducts(data, dispatch);
                     }}>
@@ -535,14 +572,14 @@ export default () => {
                             onChange={(value) => addForm.setFieldValue("product_id", value)}
                         />
                     </Form.Item>
-                    {isGroup && (
+                    {(isGroup || ruleList) && (
                         <Form.Item
                             label="算法模块"
                             name="module"
                             rules={[{ required: true, message: sprintf(ts("msg_select"), { label: "算法模块" }) }]}>
                             <Select
                                 placeholder="请选择算法模块"
-                                options={[
+                                options={ruleList ? navChapterOptions(addProductId) : [
                                     ...addModules.map((name: string, i: number) => ({ value: i as any, label: name })),
                                     ...extraModuleOptions(addProductId),
                                 ]}

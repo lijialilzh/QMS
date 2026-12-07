@@ -28,6 +28,8 @@ def _ensure_records(prod_id, chapter_id):
         ).first()
         if is_nav:
             made += ensure_module_docs(prod_id, chapter_id)
+            from .serv_data_doc import ensure_anno_rule_docs
+            made += ensure_anno_rule_docs(prod_id)
         if made:
             db.session.commit()
     except Exception:

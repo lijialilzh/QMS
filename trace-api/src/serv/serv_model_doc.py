@@ -2430,17 +2430,22 @@ class Server(object):
         s = str(self.__case_cell(row, "SEX", "sex") or "").strip()
         return s if s and s.lower() != "none" else ""
 
+    _AGE_BIN_ORDER = ("(0, 17]", "(17, 40]", "(40, 60]", ">60")
+
     def __case_age_bin(self, row):
+        """与数据统计标注库同一分段：<=17、(17, 40]、(40, 60]、>60。"""
         raw = self.__case_cell(row, "AGE", "age")
         try:
             age = float(raw)
         except Exception:
             return ""
-        bins = (0, 18, 40, 60, 110)
-        for i in range(1, len(bins)):
-            if bins[i - 1] < age <= bins[i]:
-                return "(%s, %s]" % (bins[i - 1], bins[i])
-        return ""
+        if age <= 17:
+            return "(0, 17]"
+        if age <= 40:
+            return "(17, 40]"
+        if age <= 60:
+            return "(40, 60]"
+        return ">60"
 
     @staticmethod
     def __flag_num(v):
@@ -2536,7 +2541,11 @@ class Server(object):
                 buckets[lab] = self.__new_test_bucket()
             self.__add_test_case(buckets[lab], r)
         if not merge_small:
-            return [(lab, buckets[lab]) for lab in order if buckets[lab]["n"] > 0]
+            items = [(lab, buckets[lab]) for lab in order if buckets[lab]["n"] > 0]
+            rank = {lab: i for i, lab in enumerate(self._AGE_BIN_ORDER)}
+            if items and all(lab in rank for lab, _b in items):
+                items.sort(key=lambda it: rank[it[0]])
+            return items
         kept = []
         other = self.__new_test_bucket()
         for lab in order:
@@ -2917,7 +2926,7 @@ class Server(object):
                 devices.append(d)
         age_old = 0
         for r in rows:
-            if self.__case_age_bin(r) in ("(40, 60]", "(60, 110]"):
+            if self.__case_age_bin(r) in ("(40, 60]", ">60"):
                 age_old += 1
         ths = []
         for r in rows:
