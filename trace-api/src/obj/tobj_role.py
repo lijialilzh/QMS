@@ -431,7 +431,7 @@ def get_default_role_perm_codes():
     product_manager_perms = product_manager_perms | version_rule_view_perm
     dev_tester_ra_perms = dev_tester_ra_perms | version_rule_view_perm
 
-    # 模型人员 / 数据人员：基本信息只读、SRS 只读；模型文件/数据文件/数据统计/数据自查可读写；一键导出/打印仅模型和数据文件
+    # 模型人员 / 数据人员：基本信息只读、SRS 只读；模型文件/数据文件/数据统计/数据自查可读写。一键导出/打印仅模型和数据文件
     model_data_staff_perms = product_mgmt_perms_view | {
         "prod_dhf", "prod_dhf_view",
         "srs_doc", "srs_doc_view",

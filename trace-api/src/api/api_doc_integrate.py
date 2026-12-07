@@ -63,6 +63,7 @@ from ..model.cybersec_doc import CybersecDoc
 from ..model.cybersec_plan_doc import CybersecPlanDoc
 from ..model.model_doc import ModelDoc
 from ..model.data_doc import DataDoc
+from ..model.qa_doc import QaDoc
 
 # serv 导入
 from ..serv.serv_pir_doc import Server as SrvPir
@@ -103,8 +104,10 @@ from ..serv.serv_cybersec_doc import Server as SrvCybersec
 from ..serv.serv_cybersec_plan_doc import Server as SrvCybersecPlan
 from ..serv.serv_model_doc import Server as SrvModel
 from ..serv.serv_data_doc import Server as SrvData
+from ..serv.serv_qa_doc import Server as SrvQa
 from ..serv.model_doc_templates import DOC_META as MODEL_DOC_META
 from ..serv.data_doc_templates import DOC_META as DATA_DOC_META
+from ..serv.qa_doc_templates import KINDS as QA_KINDS
 
 # (module_key, module_name, group, model_cls, serv_instance, export_method_name, ext)
 # bug_doc 无导出方法，跳过
@@ -121,6 +124,7 @@ _SERVERS = {
     "cybersec_doc": SrvCybersec(), "cybersec_plan_doc": SrvCybersecPlan(),
     "srs_doc_trace": SrvSrs(),
     "model_doc": SrvModel(), "data_doc": SrvData(),
+    "qa_doc": SrvQa(),
 }
 
 # (module_key, module_name, group, model_cls)
@@ -164,6 +168,7 @@ _DOC_MODULES = [
     ("srs_doc_trace", "追溯分析", "trace_files", SrsDoc),
     ("model_doc", "模型文件", "model_files", ModelDoc),
     ("data_doc", "数据文件", "data_files", DataDoc),
+    ("qa_doc", "质量文件", "qa_files", QaDoc),
     # bug_doc 无导出方法，暂不纳入整合导出
 ]
 
@@ -173,6 +178,7 @@ _GROUP_LABELS = {
     "product_files": "产品文件", "dev_files": "开发文件", "test_files": "测试文件",
     "cybersec_files": "网络安全文件", "trace_files": "追溯文件",
     "model_files": "模型文件", "data_files": "数据文件",
+    "qa_files": "质量文件",
 }
 _MD_DATA_MODULE_KEYS = {"model_doc", "data_doc"}
 _MD_DATA_GROUPS = ["model_files", "data_files"]
@@ -204,6 +210,7 @@ def _can_see_md_data_groups() -> bool:
 _MODULE_VIEW_PERM = {
     "srs_doc_trace": "srs_doc_view",
     "train_record_doc": "ftr_record_doc_view",
+    "qa_doc": "qa_file_view",
 }
 
 
@@ -277,7 +284,7 @@ def _build_zip_filename(prod, doc_keys: str) -> str:
             groups_hit.append(group)
     # 按固定顺序排列
     ordered = []
-    for g in ["product_files", "dev_files", "test_files", "cybersec_files", "trace_files", "model_files", "data_files"]:
+    for g in ["product_files", "dev_files", "test_files", "cybersec_files", "trace_files", "model_files", "data_files", "qa_files"]:
         if g in groups_hit:
             ordered.append(_GROUP_LABELS[g])
     group_label = "+".join(ordered) if ordered else "文档"
@@ -302,6 +309,10 @@ def _build_doc_name(module_key: str, doc_id: int) -> str:
             typed = _doc_type_title(module_key, dt)
             if typed:
                 module_name = typed
+            if module_key == "qa_doc":
+                titled = QA_KINDS.get((getattr(r, "kind", "") or "").strip())
+                if titled:
+                    module_name = titled
     # 拼接：文件编号_文件名称_文档版本
     parts = []
     if file_no:
@@ -332,6 +343,7 @@ async def list_integrate_docs(product_id: int):
         candidate_groups = list(_DEFAULT_GROUPS)
         if _can_see_md_data_groups():
             candidate_groups.extend([g for g in _MD_DATA_GROUPS if g not in candidate_groups])
+        candidate_groups.append("qa_files")
     groups = {}
     for module_key, module_name, group, model_cls in _DOC_MODULES:
         if group not in candidate_groups or not _module_allowed(module_key, group):
@@ -381,6 +393,30 @@ async def list_integrate_docs(product_id: int):
                 bucket["docs"].append(item)
             for bucket in by_type.values():
                 groups[group].append(bucket)
+            continue
+        if module_key == "qa_doc":
+            rows = db.session.execute(
+                select(QaDoc).where(QaDoc.product_id == product_id).order_by(QaDoc.id.desc())
+            ).scalars().all()
+            by_kind = {}
+            for r in rows:
+                kind = (getattr(r, "kind", "") or "").strip()
+                title = QA_KINDS.get(kind) or module_name
+                item = {
+                    "id": r.id,
+                    "module_key": module_key,
+                    "module_name": title,
+                    "group": group,
+                    "version": getattr(r, "version", "") or "",
+                    "file_no": getattr(r, "file_no", "") or "",
+                    "change_log": getattr(r, "change_log", "") or "",
+                    "create_time": str(getattr(r, "create_time", "") or ""),
+                    "doc_type": kind,
+                }
+                bucket = by_kind.setdefault(kind, {"module_key": module_key, "module_name": title, "docs": []})
+                bucket["docs"].append(item)
+            for kind, title in QA_KINDS.items():
+                groups[group].append(by_kind.get(kind) or {"module_key": module_key, "module_name": title, "docs": []})
             continue
         rows = db.session.execute(
             select(model_cls).where(model_cls.product_id == product_id).order_by(model_cls.id.desc())
@@ -554,6 +590,9 @@ async def integrate_export_progress(product_id: int, doc_keys: str, with_sign: b
         with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for idx, (module_key, doc_id) in enumerate(doc_list, 1):
                 module_name = next((m[1] for m in _DOC_MODULES if m[0] == module_key), module_key)
+                if module_key == "qa_doc":
+                    qa_row = db.session.execute(select(QaDoc).where(QaDoc.id == doc_id)).scalars().first()
+                    module_name = QA_KINDS.get((getattr(qa_row, "kind", "") or "").strip()) or module_name
                 srv = _SERVERS.get(module_key)
                 # 追溯分析：方法名 export_doc_trace，输出 xlsx
                 if module_key == "srs_doc_trace":
@@ -758,6 +797,11 @@ async def one_click_print_list(product_id: int, doc_keys: str):
             module_name = _doc_type_title(module_key, dt) or module_name
             prefix = "model_docs" if module_key == "model_doc" else "data_docs"
             view_path = f"/{prefix}/{dt}/view/{doc_id}"
+        if module_key == "qa_doc" and model_cls:
+            row = db.session.execute(select(model_cls).where(model_cls.id == doc_id)).scalars().first()
+            kind = (getattr(row, "kind", "") or "") if row else ""
+            module_name = QA_KINDS.get(kind) or module_name
+            view_path = f"/qa_docs/{kind}/view/{doc_id}"
         items.append({"module_key": module_key, "module_name": module_name, "doc_id": doc_id, "view_path": view_path})
     return Resp.resp_ok(data={"items": items})
 

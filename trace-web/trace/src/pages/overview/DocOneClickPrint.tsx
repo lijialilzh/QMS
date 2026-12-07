@@ -14,6 +14,7 @@ const GROUP_TITLES: Record<string, string> = {
     trace_files: "追溯文件",
     model_files: "模型文件",
     data_files: "数据文件",
+    qa_files: "质量文件",
 };
 const GROUP_COLORS: Record<string, string> = {
     product_files: "blue",
@@ -23,6 +24,7 @@ const GROUP_COLORS: Record<string, string> = {
     trace_files: "cyan",
     model_files: "geekblue",
     data_files: "gold",
+    qa_files: "magenta",
 };
 
 export default () => {

@@ -214,7 +214,7 @@ export default () => {
                             dispatch({ dlgType });
                         }}
                     />
-                    <div className="nowrap page-title">{data.pageName}</div>
+                    <div className="nowrap page-title">{location.pathname === "/dashboard" ? "" : data.pageName}</div>
                     <div className="expand div-hr home-bar">
                         <UserInfo />
                     </div>
