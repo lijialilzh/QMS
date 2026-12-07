@@ -122,21 +122,34 @@ const stripPua = (s: any) => {
 };
 
 const CHECK_OPT = "正常|不正常|不适用|是|否|无重复|有重复";
+type CheckCell = { prefix: string; items: Array<{ checked: boolean; label: string }> };
 const parseCheckItem = (s: string) => {
     const t = String(s || "").trim();
-    const m = t.match(new RegExp(`^([☑☐])(${CHECK_OPT})$`));
+    const m = t.match(new RegExp(`^([☑☐□])\\s*(${CHECK_OPT})$`));
     return m ? { checked: m[1] === "☑", label: m[2] } : null;
 };
-const parseCheckItems = (s: any) => {
+const parseCheckItems = (s: any): CheckCell | null => {
     if (typeof s !== "string" || s.startsWith("data:image")) return null;
     const lines = stripPua(s).split(/\n/).map((x: string) => x.trim()).filter(Boolean);
     if (!lines.length) return null;
-    const items = lines.map(parseCheckItem);
-    if (items.some((it: { checked: boolean; label: string } | null) => !it)) return null;
-    return items as Array<{ checked: boolean; label: string }>;
+    const prefix: string[] = [];
+    const items: Array<{ checked: boolean; label: string }> = [];
+    let saw = false;
+    for (const line of lines) {
+        const it = parseCheckItem(line);
+        if (it) {
+            saw = true;
+            items.push(it);
+        } else if (!saw) prefix.push(line);
+        else return null;
+    }
+    if (!items.length) return null;
+    return { prefix: prefix.join("\n"), items };
 };
-const joinCheckItems = (items: Array<{ checked: boolean; label: string }>) =>
-    items.map((it) => `${it.checked ? "☑" : "☐"}${it.label}`).join("\n");
+const joinCheckItems = (cell: CheckCell) => {
+    const body = cell.items.map((it) => `${it.checked ? "☑" : "☐"}${it.label}`).join("\n");
+    return cell.prefix ? `${cell.prefix}\n${body}` : body;
+};
 
 const computeRecordSpans = (grid: any[][], emptyMergeRows?: Set<number>) => {
     const rows = grid || [];
@@ -556,9 +569,15 @@ const applyDd011Table = (nodes: any[], src: {
             if (label) prev = label;
             const req = String(row[1] ?? "");
             const next = [...row];
+            const sampleCell = (s: string) => {
+                const t = s.replace(/\s+/g, "");
+                return !t || t === "44943" || /5900|5939|3552|3500/.test(t);
+            };
             const put = (ci: number, val?: string) => {
                 if (!val) return;
                 while (next.length <= ci) next.push("");
+                const cur = String(next[ci] ?? "").trim();
+                if (cur && !sampleCell(cur)) return;
                 next[ci] = val;
             };
             if (prev === "标注类型") {
@@ -736,7 +755,8 @@ const examDatesFromTimeline = (tlRows: any[], rawType: string, moduleName = "") 
         const out: Array<{ k: number; s: string }> = [];
         (tlRows || []).forEach((r: any) => {
             if ((r.row_type || "date") !== "date") return;
-            const text = String((r.cells || {})["数据部"] || "");
+            const cells = r.cells || {};
+            const text = Object.keys(cells).map((k) => String(cells[k] || "")).join("\n");
             if (!pred(text)) return;
             const num = (v: any) => parseInt(String(v ?? "").replace(/[^\d]/g, ""), 10);
             const y = num(r.year);
@@ -795,7 +815,8 @@ const dailyDatesFromTimeline = (tlRows: any[], rawType: string) => {
         const out: Array<{ k: number; s: string }> = [];
         (tlRows || []).forEach((r: any) => {
             if ((r.row_type || "date") !== "date") return;
-            const text = String((r.cells || {})["数据部"] || "");
+            const cells = r.cells || {};
+            const text = Object.keys(cells).map((k) => String(cells[k] || "")).join("\n");
             if (!pred(text)) return;
             const num = (v: any) => parseInt(String(v ?? "").replace(/[^\d]/g, ""), 10);
             const y = num(r.year);
@@ -818,6 +839,7 @@ const dailyDatesFromTimeline = (tlRows: any[], rawType: string) => {
     };
     const kind = docType === "dd_013_06" ? "肺叶" : "肺栓塞";
     let dates = pick(annot);
+    if (!dates.length) dates = pick((t) => t.includes("日常考核"));
     if (!dates.length) dates = pick((t) => t.includes("考核") && t.includes(kind));
     if (!dates.length) dates = pick((t) => (t.includes("人员培训") || t.includes("培训记录")) && t.includes(kind));
     return dates;
@@ -1092,37 +1114,30 @@ const parseDd002ReturnRows = (secs: any[]) => {
 };
 
 const mergeDd003ProductName = (tb: any[][], spans: ReturnType<typeof computeRecordSpans> | null, headerIdx: number) => {
-    if (!spans || headerIdx < 0 || !Array.isArray(tb)) return spans;
-    const txt = (s: any) => String(s ?? "").trim();
+    if (!spans || headerIdx < 0 || !Array.isArray(tb) || !spans[headerIdx]) return spans;
+    const txt = (s: any) => String(s ?? "").replace(/\u200b/g, "").trim();
     const head = tb[headerIdx] || [];
-    const unitI = head.findIndex((c: any) => /采集单位/.test(txt(c)));
-    const staffI = head.findIndex((c: any) => /清洗人员/.test(txt(c)));
-    const projI = head.findIndex((c: any) => /所属项目/.test(txt(c)));
-    if (unitI < 0 || staffI < 0) return spans;
     const sub = tb[headerIdx + 1] || [];
     const hasSub = Array.isArray(sub) && sub.some((c: any) => /数据量|检查方式/.test(txt(c)));
-    const dataStart = headerIdx + (hasSub ? 2 : 1);
-    const row = tb[dataStart] || [];
-    if (!txt(row[projI >= 0 ? projI : 0]) || txt(row[unitI])) return spans;
-    const startC = projI >= 0 ? projI : 0;
-    const want = staffI - startC + 1;
-    if (want < 2 || !spans[dataStart]?.[startC] || spans[dataStart][startC].skip) return spans;
-    const sp = spans[dataStart][startC];
-    const oldCs = sp.colSpan || 1;
-    if (oldCs > want) {
-        for (let c = startC + want; c < startC + oldCs; c++) {
-            if (spans[dataStart][c]) {
-                spans[dataStart][c].skip = false;
-                spans[dataStart][c].colSpan = 1;
+    if (!hasSub) return spans;
+    const cols = spans[headerIdx].length;
+    for (let c = 0; c < cols; c++) {
+        const h = txt(head[c]);
+        if (!h || spans[headerIdx][c]?.skip) continue;
+        if (/质量评估/.test(h)) {
+            for (let k = c + 1; k < cols; k++) {
+                if (spans[headerIdx][k]) {
+                    spans[headerIdx][k].skip = true;
+                    spans[headerIdx][k].colSpan = 1;
+                    spans[headerIdx][k].rowSpan = 1;
+                }
             }
-        }
-        sp.colSpan = want;
-    } else if (oldCs < want) {
-        for (let c = startC + oldCs; c < startC + want; c++) {
-            if (!txt(row[c]) && spans[dataStart][c] && !spans[dataStart][c].skip) {
-                spans[dataStart][c].skip = true;
-                sp.colSpan += 1;
-            } else break;
+            spans[headerIdx][c].skip = false;
+            spans[headerIdx][c].colSpan = cols - c;
+            spans[headerIdx][c].rowSpan = 1;
+        } else if (!txt(sub[c])) {
+            spans[headerIdx][c].rowSpan = 2;
+            if (spans[headerIdx + 1]?.[c]) spans[headerIdx + 1][c].skip = true;
         }
     }
     return spans;
@@ -1238,8 +1253,7 @@ const applyDd003FromReturn = (nodes: any[], src: { org: string; recv: string; qt
             });
         };
         const withBanner = (hospitals: any[]) => {
-            const banner = bannerName ? [makeBanner(bannerName)] : [];
-            return [...tb.slice(0, dataStart), ...banner, ...hospitals, ...tb.slice(footerStart)];
+            return [...tb.slice(0, dataStart), ...hospitals, ...tb.slice(footerStart)];
         };
         const fixProj = (next: any[]) => {
             if (iProj < 0 || !productName || txt(next[iProj]) !== productName) return;
@@ -1599,6 +1613,7 @@ const applyDd010FromReturn = (
     extra: {
         rawDates?: string[]; baseDates?: string[]; annDates?: string[]; cleaners?: string[];
         only?: "raw" | "ann"; module?: string; annByModule?: Record<string, string>;
+        baseByNo?: Record<string, number>; baseByName?: Record<string, number>;
     } = {},
 ) => {
     const annByModule = extra.annByModule || {};
@@ -1737,6 +1752,12 @@ const applyDd010FromReturn = (
             next[iHosp] = hit.org;
             if (iNo >= 0) next[iNo] = hit.no;
             if (iQty >= 0) next[iQty] = hit.qty;
+            if (seg === "base" && iQty >= 0) {
+                const noKey = String(hit.no || "").trim().toUpperCase();
+                const orgKey = txt(hit.org);
+                const n = (noKey && extra.baseByNo?.[noKey]) || extra.baseByName?.[orgKey] || 0;
+                if (n) next[iQty] = String(n);
+            }
             if (iPath >= 0) next[iPath] = rewriteUploadPath(txt(row[iPath]) || txt(tpl?.[iPath]), txt(row[iNo]), hit.no);
             putDatePerson(next, newData.length, hit.recv);
             newData.push(next);
@@ -1747,6 +1768,12 @@ const applyDd010FromReturn = (
             next[iHosp] = hit.org;
             if (iNo >= 0) next[iNo] = hit.no;
             if (iQty >= 0) next[iQty] = hit.qty;
+            if (seg === "base" && iQty >= 0) {
+                const noKey = String(hit.no || "").trim().toUpperCase();
+                const orgKey = txt(hit.org);
+                const n = (noKey && extra.baseByNo?.[noKey]) || extra.baseByName?.[orgKey] || 0;
+                if (n) next[iQty] = String(n);
+            }
             if (iPath >= 0) next[iPath] = rewriteUploadPath(txt(tpl?.[iPath]), txt(tpl?.[iNo]), hit.no);
             putDatePerson(next, newData.length, hit.recv);
             newData.push(next);
@@ -1837,12 +1864,13 @@ export const fillDd010FromReturn = (
     return Promise.all([
         latestDataDoc(productId, "dd_002"),
         hasRows ? Promise.resolve(null) : latestDataDoc(productId, "dd_015_03"),
+        latestDataDoc(productId, "dd_015_02"),
         ApiProduct.get_product({ id: productId }).catch(() => null),
         ApiTimeline.list_timeline({ prod_id: productId }).catch(() => null),
         ApiMember.list_project_member({ prod_id: productId, page_index: 0, page_size: 1000 }).catch(() => null),
         ApiHospital.list_prod_hospital({ prod_id: productId, page_index: 0, page_size: 5000 }).catch(() => null),
         casesP,
-    ]).then(([doc, dd01503, pr, tl, mb, hp, cases]: any[]) => {
+    ]).then(([doc, dd01503, dd01502, pr, tl, mb, hp, cases]: any[]) => {
         let src = srcFromCases(cases, hp);
         if (!src.length) src = parseDd002ReturnRows((doc && doc.content && doc.content.sections) || []);
         const productName = pr && pr.code === ApiProduct.C_OK ? String((pr.data || {}).name || "").trim() : "";
@@ -1854,6 +1882,14 @@ export const fillDd010FromReturn = (
                 : parseDd015TotalQty(dd01503 && dd01503.content);
         const tlRows = tl && tl.code === Api.C_OK ? ((tl.data && tl.data.rows) || []) : [];
         const members = mb && mb.code === Api.C_OK ? ((mb.data && mb.data.rows) || []) : [];
+        const baseRows = (caseRowsFromContent(dd01502 && dd01502.content) || {}).rows || [];
+        const baseByNo = countCasesByHospitalNo(baseRows);
+        const baseByName: Record<string, number> = {};
+        baseRows.forEach((r: any) => {
+            const h = String((r && (r["医院"] || r.hospital)) || "").trim();
+            if (!h) return;
+            baseByName[h] = (baseByName[h] || 0) + 1;
+        });
         const extra = {
             rawDates: datesFromTimeline(tlRows, "原始数据库上传记录"),
             baseDates: datesFromTimeline(tlRows, "基础数据库上传记录"),
@@ -1862,6 +1898,8 @@ export const fillDd010FromReturn = (
             only: opts.only,
             module: opts.module || "",
             annByModule: hasRows ? {} : parseDd015ModuleQty(dd01503 && dd01503.content),
+            baseByNo,
+            baseByName,
         };
         if (!src.length && !productName && !annQty && !extra.rawDates.length && !extra.baseDates.length
             && !extra.annDates.length && !extra.cleaners.length) return secs;
@@ -2137,9 +2175,36 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
             dataType: cached?.dataType,
             disease: cached?.disease,
         });
+        const savedHead = { person: "", dataType: "", disease: "", date: "" };
+        const takeHead = (nodes: any[]) => {
+            (nodes || []).forEach((n) => {
+                (n.tables || []).forEach((tb: any[]) => {
+                    (tb || []).forEach((row: any[]) => {
+                        if (!Array.isArray(row)) return;
+                        const at = (lab: string) => {
+                            const i = row.findIndex((c) => String(c ?? "").trim() === lab);
+                            return i >= 0 ? String(row[i + 1] ?? "").trim() : "";
+                        };
+                        savedHead.person = savedHead.person || at("统计人");
+                        savedHead.dataType = savedHead.dataType || at("数据类型");
+                        savedHead.disease = savedHead.disease || at("疾病构成");
+                        savedHead.date = savedHead.date || at("统计日期");
+                    });
+                });
+                takeHead(n.children || []);
+            });
+        };
+        takeHead(secs || []);
         const no = fileNoFromSections(secs, fileNo);
         if (rows.length) {
-            const grid = buildStatsGrid(STATS_TITLES[kind], rows, { ...auto, fileNo: no });
+            const grid = buildStatsGrid(STATS_TITLES[kind], rows, {
+                ...auto,
+                person: savedHead.person || auto.person,
+                dataType: savedHead.dataType || auto.dataType,
+                disease: savedHead.disease || auto.disease,
+                date: savedHead.date || auto.date,
+                fileNo: no,
+            });
             const fix = (n: any): any => {
                 if (isMetaSection(n)) return { ...n, children: (n.children || []).map(fix) };
                 return attachCaseRows({ ...n, tables: [grid] }, {
@@ -2159,12 +2224,12 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
                 if (!Array.isArray(row)) return row;
                 const next = [...row];
                 const iPerson = next.findIndex((c) => txt(c) === "统计人");
-                if (iPerson >= 0 && auto.person) {
+                if (iPerson >= 0 && auto.person && !txt(next[iPerson + 1])) {
                     while (next.length <= iPerson + 1) next.push("");
                     next[iPerson + 1] = auto.person;
                 }
                 const iDate = next.findIndex((c) => txt(c) === "统计日期");
-                if (iDate >= 0 && auto.date) {
+                if (iDate >= 0 && auto.date && !txt(next[iDate + 1])) {
                     while (next.length <= iDate + 1) next.push("");
                     next[iDate + 1] = auto.date;
                 }
@@ -2641,12 +2706,12 @@ const applyDd005Lists = (nodes: any[], annotators: string[], reviewers: string[]
             }
         }
         while (footerStart > headerIdx + 1 && rowAllEmpty(tb[footerStart - 1], cols)) footerStart -= 1;
-        const oldData = tb.slice(headerIdx + 1, footerStart).filter((row) => Array.isArray(row) && String(row[iName] ?? "").trim() && !isDailyFootRow(row));
-        const unused = oldData.slice();
-        const pick = (name: string) => {
-            const i = unused.findIndex((r) => String(r[iName] ?? "").trim() === name);
-            return i >= 0 ? unused.splice(i, 1)[0] : null;
-        };
+        const oldData = tb.slice(headerIdx + 1, footerStart).filter((row) => {
+            if (!Array.isArray(row) || isDailyFootRow(row)) return false;
+            const name = String(row[iName] ?? "").replace(/\u200b/g, "").trim();
+            if (name) return true;
+            return row.some((c: any, i: number) => i !== iName && String(c ?? "").replace(/\u200b/g, "").trim());
+        });
         const iNorm = gradeIs.find((i) => String((tb[headerIdx] || [])[i] ?? "").trim() === "标记规范程度评级");
         const putIfEmpty = (row: any[], i: number, val: string) => {
             if (i < 0) return;
@@ -2667,32 +2732,46 @@ const applyDd005Lists = (nodes: any[], annotators: string[], reviewers: string[]
                 row[iScore] = String(lo + Math.floor(Math.random() * (hi - lo + 1)));
             }
         };
-        const keptExtra: any[][] = [];
-        const newData = annotators.map((name, idx) => {
-            const hit = pick(name);
-            const next = hit ? [...hit] : new Array(cols).fill("");
+        const seen = new Set<string>();
+        const kept = oldData.map((row, idx) => {
+            const next = [...row];
             while (next.length < cols) next.push("");
-            next[iName] = name;
-            if (iDoc >= 0) next[iDoc] = reviewers.length ? reviewers[idx % reviewers.length] : "";
+            const name = String(next[iName] ?? "").replace(/\u200b/g, "").trim();
+            if (name) seen.add(name);
+            if (iDoc >= 0 && !String(next[iDoc] ?? "").replace(/\u200b/g, "").trim() && reviewers.length) {
+                next[iDoc] = reviewers[idx % reviewers.length];
+            }
             dateIs.forEach((i) => {
                 const norm = toDashDate(String(next[i] ?? ""));
                 if (norm) next[i] = norm;
             });
-            if (dailyDates.length && dateIs.length) {
+            if (dailyDates.length && dateIs.length && !String(next[dateIs[0]] ?? "").trim()) {
                 const work = dailyDates[idx % dailyDates.length];
-                if (!String(next[dateIs[0]] ?? "").trim()) next[dateIs[0]] = work;
+                next[dateIs[0]] = work;
                 if (dateIs[1] >= 0 && !String(next[dateIs[1]] ?? "").trim()) {
-                    const review = nextDashDate(String(next[dateIs[0]] ?? "") || work);
+                    const review = nextDashDate(work);
                     if (review) next[dateIs[1]] = review;
                 }
             }
             fillScores(next);
             return next;
         });
-        unused.forEach((row) => {
-            if (String(row[iName] ?? "").trim()) keptExtra.push(row);
+        const added = annotators.filter((name) => !seen.has(name)).map((name, idx) => {
+            const next = new Array(cols).fill("");
+            next[iName] = name;
+            if (iDoc >= 0 && reviewers.length) next[iDoc] = reviewers[(kept.length + idx) % reviewers.length];
+            if (dailyDates.length && dateIs.length) {
+                const work = dailyDates[(kept.length + idx) % dailyDates.length];
+                next[dateIs[0]] = work;
+                if (dateIs[1] >= 0) {
+                    const review = nextDashDate(work);
+                    if (review) next[dateIs[1]] = review;
+                }
+            }
+            fillScores(next);
+            return next;
         });
-        return [...tb.slice(0, headerIdx + 1), ...newData, ...keptExtra, ...tb.slice(footerStart)];
+        return [...tb.slice(0, headerIdx + 1), ...kept, ...added, ...tb.slice(footerStart)];
     };
     const ensureExamResult = (tb: any[], names: string[]) => {
         if (!Array.isArray(tb) || !tb.some((row) => /^本次考核细则$/.test(txt(row?.[0])))) return tb;
@@ -2730,7 +2809,19 @@ const applyDd005Lists = (nodes: any[], annotators: string[], reviewers: string[]
             return [...tb.slice(0, end), ...fresh(), ...tb.slice(end)];
         }
         const header = tb[idx + 1] || [];
-        if (txt(header[2]) === "灵敏度" && txt(header[4]) === "总评") return tb;
+        if (txt(header[2]) === "灵敏度" && txt(header[4]) === "总评") {
+            if (tb.some((row) => txt(row?.[0]) === "总体评价")) return tb;
+            let end = tb.length;
+            while (end > idx + 1 && rowAllEmpty(tb[end - 1], cols)) end -= 1;
+            let ok = 0;
+            let bad = 0;
+            for (let i = idx + 2; i < end; i++) {
+                const grade = shown(tb[i]?.[4]);
+                if (grade === "合格") ok += 1;
+                else if (grade === "不合格") bad += 1;
+            }
+            return [...tb.slice(0, end), rowOf(["总体评价", summaryText(ok, bad)]), ...tb.slice(end)];
+        }
         let foot = -1;
         for (let i = idx + 1; i < tb.length; i++) {
             if (txt(tb[i]?.[0]) === "总体评价") { foot = i; break; }
@@ -3322,6 +3413,7 @@ export default () => {
                 });
             }
             if (cols > 1 && !String(blank[1] ?? "").trim()) blank[1] = "\u200b";
+            if (!String(blank[0] ?? "").trim()) blank[0] = "\u200b";
             const next = [...tb];
             next.splice(afterR + 1, 0, blank);
             return next;
@@ -3612,16 +3704,22 @@ export default () => {
                                                 />
                                             ) : checkItems ? (
                                                 <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
-                                                    {checkItems.map((it, ii) => (
+                                                    {checkItems.prefix ? (
+                                                        <div style={{ whiteSpace: "pre-wrap", fontSize: 13 }}>{checkItems.prefix}</div>
+                                                    ) : null}
+                                                    {checkItems.items.map((it, ii) => (
                                                         <Checkbox
                                                             key={ii}
                                                             checked={it.checked}
                                                             disabled={readonly}
                                                             style={{ transform: "scale(0.85)", fontSize: 13 }}
                                                             onChange={() => {
-                                                                const next = checkItems.map((x, j) =>
-                                                                    j === ii ? { ...x, checked: !x.checked } : x
-                                                                );
+                                                                const next = {
+                                                                    prefix: checkItems.prefix,
+                                                                    items: checkItems.items.map((x, j) =>
+                                                                        j === ii ? { ...x, checked: !x.checked } : x
+                                                                    ),
+                                                                };
                                                                 setCell(n._key, ti, r, ci, joinCheckItems(next), cs, rs);
                                                             }}
                                                         >

@@ -231,11 +231,16 @@ export const computeModelEnvWeeks = (rows: any[], docType: string): string[] => 
     return spanWeeks(starts, ends);
 };
 
-/** 数据开发/标注环境：数据试标注记录 → 数据库维护记录。都看「数据部」。 */
-export const computeDataEnvWeeks = (rows: any[], _docType: string): string[] => {
+/** 数据开发/标注环境：试标注记录 → 数据库维护记录。时间线只写了环境维护记录时，用这些日期出周。都看「数据部」。 */
+export const computeDataEnvWeeks = (rows: any[], docType: string): string[] => {
+    const named = String(docType || "").includes("017") ? "标注环境维护记录" : "开发环境维护记录";
     const starts = deptDates(rows, "数据部", (text) => text.includes("试标注记录"));
     const ends = deptDates(rows, "数据部", (text) => text.includes("数据库维护记录"));
-    return spanWeeks(starts, ends);
+    const marked = deptDates(rows, "数据部", (text) => text.includes(named));
+    return spanWeeks(
+        starts.length ? starts : marked,
+        ends.length ? ends : marked,
+    );
 };
 
 const assetCellText = (v: any): string => String(v ?? "")

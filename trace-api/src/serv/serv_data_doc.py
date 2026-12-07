@@ -479,6 +479,9 @@ class Server(object):
                         rows.append(row)
                         continue
                     if daily and past_daily_head:
+                        blob = "".join(str(c or "") for c in row)
+                        if "记录人" in blob or "审核人" in blob:
+                            rows.append(row)
                         continue
                     if label.startswith("参与考核人员"):
                         in_names = True
@@ -520,6 +523,14 @@ class Server(object):
                     for ci, cell in enumerate(row):
                         if name and str(cell or "").strip() == "考核项目" and ci + 1 < len(row):
                             row[ci + 1] = name
+        if ep[0] in EXAM_DAILY:
+            Server.__ensure_sign_footer(
+                content,
+                lambda tb: any(
+                    isinstance(row, list) and any(str(c or "").strip() == "标注人员姓名" for c in row)
+                    for row in tb
+                ),
+            )
         return content
 
     @staticmethod
@@ -1093,6 +1104,15 @@ class Server(object):
             # 空编号按 DHF 带出。已存编号的产品代号不是当前产品代码（如模板里的 RUS）时，按本类型重新取，避免「数据标注需求」沿用「反馈」的编号。
             if resolved and (not stored or (token and prod_code and token != prod_code)):
                 obj.file_no = resolved
+            elif resolved and stored and token and str(key or "").startswith("dd_005"):
+                # 产品代号已经对上、但序号还是别的文件（如整理记录 DD-003）时，按本培训记录标题重取。手填的非 TX-TF 编号不动。
+                def _stem(no):
+                    parts = str(no or "").split("-")
+                    if parts and re.match(r"^A\d+$", parts[-1], re.I):
+                        parts = parts[:-1]
+                    return "-".join(parts).upper()
+                if _stem(stored) != _stem(resolved):
+                    obj.file_no = resolved
         obj.file_no = sync_file_no_version(obj.file_no or "", getattr(row, "version", None) or "") or obj.file_no
         return obj
 
@@ -1143,6 +1163,28 @@ class Server(object):
         result["children"] = [self.__normalize_node(c) for c in children] if isinstance(children, list) else []
         return result
 
+    @staticmethod
+    def __ensure_sign_footer(content, header_pred):
+        """表尾没有记录人/审核人时补两行，已有的不改。"""
+        for n in (content or {}).get("sections") or []:
+            if not isinstance(n, dict) or n.get("ref_type") in ("cover", "revision", "basic_info"):
+                continue
+            for tb in n.get("tables") or []:
+                if not isinstance(tb, list) or not tb or not header_pred(tb):
+                    continue
+                blob = "\n".join(
+                    "".join(str(c or "") for c in row) for row in tb if isinstance(row, list)
+                )
+                if "记录人" in blob:
+                    continue
+                width = max((len(r) for r in tb if isinstance(r, list)), default=4)
+                for lab in ("记录人签字", "审核人签字"):
+                    row = [""] * width
+                    row[0] = lab
+                    if width > 2:
+                        row[2] = "日期"
+                    tb.append(row)
+
     def __normalize_content(self, content, doc_type=None, product_id=None):
         if not isinstance(content, dict) or not isinstance(content.get("sections"), list):
             return self.__default_content(doc_type, product_id=product_id)
@@ -1156,6 +1198,23 @@ class Server(object):
             self.__reshape_md003_tree(out)
         if doc_type in ENV_DOC_TYPES:
             self.__complete_env_maint_chapter(out, doc_type)
+        base = base_doc_type(doc_type or "")
+        if str(base).startswith("dd_008") or str(base).startswith("dd_009"):
+            self.__ensure_sign_footer(
+                out,
+                lambda tb: any(
+                    isinstance(row, list) and any(str(c or "").strip() in ("标注人员", "PID", "测试医生1") for c in row)
+                    for row in tb
+                ),
+            )
+        if base == "dd_010":
+            self.__ensure_sign_footer(
+                out,
+                lambda tb: any(
+                    isinstance(row, list) and any(x in [str(c or "").strip() for c in row] for x in ("数据所属医院", "数据集"))
+                    for row in tb
+                ),
+            )
         return out
 
     @classmethod
@@ -1569,7 +1628,7 @@ class Server(object):
                     ).scalars().all():
                         if c.dept == "数据部":
                             env_dept[c.row_id] = c.output_result or ""
-            starts, ends = [], []
+            starts, ends, marked = [], [], []
             for r in env_rows:
                 y, m, d = to_int(r.year), to_int(r.month), to_int(r.day) or 1
                 try:
@@ -1581,6 +1640,12 @@ class Server(object):
                     starts.append(dt)
                 if "数据库维护记录" in text:
                     ends.append(dt)
+                if env_title in text:
+                    marked.append(dt)
+            if not starts:
+                starts = marked
+            if not ends:
+                ends = marked
             if starts and ends and min(starts) <= max(ends):
                 env_weeks = self.__week_ranges_from_dates([min(starts), max(ends)])
                 last = max(ends)
@@ -2150,8 +2215,25 @@ class Server(object):
             grid = []
             max_col = ws.max_column or 1
             max_row = ws.max_row or 1
-            for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
-                cells = ["" if v is None else str(v) for v in row]
+            used_cols = []
+            for col in range(1, max_col + 1):
+                if any(ws.cell(r, col).value not in (None, "") for r in range(1, max_row + 1)):
+                    used_cols.append(col)
+            if not used_cols:
+                used_cols = [1]
+            for r in range(1, max_row + 1):
+                cells = []
+                for col in used_cols:
+                    cell = ws.cell(r, col)
+                    v = cell.value
+                    if v is None:
+                        cells.append("")
+                    elif isinstance(v, float) and "%" in str(cell.number_format or ""):
+                        cells.append("%.2f%%" % (v * 100))
+                    elif isinstance(v, float) and v == int(v):
+                        cells.append(str(int(v)))
+                    else:
+                        cells.append(str(v))
                 if not any(str(c).strip() for c in cells):
                     continue
                 while cells and not str(cells[-1]).strip():
@@ -2281,6 +2363,73 @@ class Server(object):
             yield node
 
     @staticmethod
+    @staticmethod
+    def __strip_dd003_banner(grid):
+        """去掉表头下只有产品名称、没有采集单位的那一行。"""
+        rows = [r if isinstance(r, list) else [] for r in (grid or [])]
+        header = unit = proj = -1
+        for r, row in enumerate(rows):
+            cells = [str(c or "").strip() for c in row]
+            if any("采集单位" in x for x in cells) and any("所属项目" in x for x in cells):
+                header = r
+                unit = next((i for i, x in enumerate(cells) if "采集单位" in x), -1)
+                proj = next((i for i, x in enumerate(cells) if "所属项目" in x), 0)
+                break
+        if header < 0 or unit < 0:
+            return rows
+        sub = rows[header + 1] if header + 1 < len(rows) else []
+        has_sub = any(re.search(r"数据量|检查方式", str(c or "")) for c in sub)
+        data = header + (2 if has_sub else 1)
+        if data >= len(rows):
+            return rows
+        row = rows[data] or []
+        proj_v = str(row[proj] if proj < len(row) else "" or "").strip()
+        unit_v = str(row[unit] if unit < len(row) else "" or "").strip()
+        if proj_v and not unit_v:
+            return rows[:data] + rows[data + 1:]
+        return rows
+
+    @staticmethod
+    def __clamp_dd003_header(rows, spans):
+        """所属项目等到清洗人员向下并一行，质量评估向右并到最后一列。"""
+        if not spans:
+            return rows, spans
+        header = -1
+        for r, row in enumerate(rows or []):
+            cells = [str(c or "").strip() for c in (row or [])]
+            if any("采集单位" in x for x in cells) and any("所属项目" in x for x in cells):
+                header = r
+                break
+        if header < 0 or header + 1 >= len(rows) or header >= len(spans):
+            return rows, spans
+        sub = rows[header + 1] or []
+        if not any(re.search(r"数据量|检查方式", str(c or "")) for c in sub):
+            return rows, spans
+        c_n = len(spans[header])
+
+        def shown(row, c):
+            if c >= len(row or []):
+                return ""
+            return str((row or [None])[c] or "").replace("\u200b", "").strip()
+
+        for c in range(c_n):
+            h = shown(rows[header], c)
+            if not h or spans[header][c].get("skip"):
+                continue
+            if "质量评估" in h:
+                for k in range(c + 1, c_n):
+                    spans[header][k]["skip"] = True
+                    spans[header][k]["col"] = 1
+                    spans[header][k]["row"] = 1
+                spans[header][c]["skip"] = False
+                spans[header][c]["col"] = c_n - c
+                spans[header][c]["row"] = 1
+            elif not shown(sub, c):
+                spans[header][c]["row"] = 2
+                if c < len(spans[header + 1]):
+                    spans[header + 1][c]["skip"] = True
+        return rows, spans
+
     def __clamp_dd003_prod_banner(rows, spans):
         def cell(r, c):
             if r >= len(rows) or c >= len(rows[r] or []):
@@ -2379,6 +2528,23 @@ class Server(object):
                 break
             if cells and cells[0] == "结论":
                 Server.__span_row_cols(spans, r, req, last)
+                continue
+            if cells and cells[0] == "问题描述":
+                Server.__span_row_cols(spans, r, req, last)
+                r2 = r
+                while r2 + 1 < len(rows or []):
+                    below = [str(c or "").replace("\u200b", "").strip() for c in (rows[r2 + 1] or [])]
+                    if any(below):
+                        break
+                    r2 += 1
+                if r2 > r and r < len(spans) and req < len(spans[r]):
+                    sp = spans[r][req]
+                    sp["row"] = r2 - r + 1
+                    cs = int(sp.get("col") or 1)
+                    for k in range(r + 1, r2 + 1):
+                        for j in range(cs):
+                            if k < len(spans) and req + j < len(spans[k]):
+                                spans[k][req + j]["skip"] = True
                 continue
             if end_req > req:
                 Server.__span_row_cols(spans, r, req, end_req)
@@ -2563,9 +2729,11 @@ class Server(object):
                     if r >= len(spans) or c >= len(spans[r]) or spans[r][c].get("skip"):
                         continue
                     spans[r][c]["row"] = r2 - r + 1
+                    cs = int(spans[r][c].get("col") or 1)
                     for k in range(r + 1, r2 + 1):
-                        if k < len(spans) and c < len(spans[k]):
-                            spans[k][c]["skip"] = True
+                        for j in range(cs):
+                            if k < len(spans) and c + j < len(spans[k]):
+                                spans[k][c + j]["skip"] = True
             r = r2 + 1
         return rows, spans
 
@@ -2642,12 +2810,16 @@ class Server(object):
                     break
                 if r2 > r:
                     spans[r][c]["row"] = r2 - r + 1
+                    cs = spans[r][c]["col"]
                     for k in range(r + 1, r2 + 1):
-                        spans[k][c]["skip"] = True
+                        for j in range(cs):
+                            if c + j < c_n:
+                                spans[k][c + j]["skip"] = True
         return rows, spans
 
     def __export_record_xlsx(self, output, obj: DataDocObj, content):
         from openpyxl import Workbook
+        from openpyxl.cell.cell import MergedCell
         from openpyxl.styles import Font, Alignment, Border, Side
         from openpyxl.utils import get_column_letter
 
@@ -2660,6 +2832,7 @@ class Server(object):
         )
         center = Alignment(wrap_text=True, vertical="center", horizontal="center")
         left_mid = Alignment(wrap_text=True, vertical="center", horizontal="left")
+        right_mid = Alignment(wrap_text=True, vertical="center", horizontal="right")
 
         def sheet_name(title):
             raw = self.__strip_num(title) or "Sheet"
@@ -2676,9 +2849,11 @@ class Server(object):
             return name
 
         def write_table(ws, grid, start_row=1):
+            if str(getattr(obj, "doc_type", "") or "") == "dd_003":
+                grid = self.__strip_dd003_banner(grid)
             rows, spans = self.__grid_spans(grid)
             if str(getattr(obj, "doc_type", "") or "") == "dd_003":
-                rows, spans = self.__clamp_dd003_prod_banner(rows, spans)
+                rows, spans = self.__clamp_dd003_header(rows, spans)
             elif str(getattr(obj, "doc_type", "") or "") == "dd_004":
                 rows, spans = self.__clamp_dd004_req_act(rows, spans)
             elif str(getattr(obj, "doc_type", "") or "") == "dd_010":
@@ -2703,8 +2878,20 @@ class Server(object):
                 if t.startswith("评估人") or t.startswith("复核人"):
                     return left_mid
                 if row_only_first(r) and re.search(r"TX-|DD-|MD-", t):
-                    return center
+                    return right_mid
                 return center
+
+            def sheet_file_no(cell_no, doc_no):
+                """各表自带的 -01/-02/-03 保留，产品代号和版本跟当前文件。"""
+                cell_no = str(cell_no or "").strip()
+                doc_no = str(doc_no or "").strip()
+                pat = re.compile(r"^(TX-TF-.+-DD-\d+)(-\d+)?(-A\d+)$", re.I)
+                m = pat.match(cell_no)
+                d = pat.match(doc_no)
+                if not m or not d:
+                    return doc_no or cell_no
+                seq = m.group(2) or d.group(2) or ""
+                return d.group(1) + seq + (d.group(3) or m.group(3))
 
             for r in range(r_n):
                 for c in range(c_n):
@@ -2713,14 +2900,19 @@ class Server(object):
                         continue
                     val = rows[r][c] if c < len(rows[r]) else ""
                     s = str(val or "").replace("\u200b", "")
+                    s = s.replace("þ", "☑").replace("¨", "☐")
+                    s = re.sub(r"(^|[\s])o(?=正常|不正常|不适用|是|否|无重复|有重复)", r"\1☐", s)
                     only_first = row_only_first(r)
                     if c == 0 and only_first and re.search(r"TX-|DD-|MD-", s) and (obj.file_no or "").strip():
-                        s = str(obj.file_no).strip()
+                        s = sheet_file_no(s, str(obj.file_no).strip())
                     if s.startswith("data:image"):
                         s = "[签名]"
-                    is_title = only_first and c == 0 and not re.search(r"TX-|DD-|MD-", s) and not re.match(r"^(评估人|复核人|记录人|审核人)", s)
+                    is_file = only_first and c == 0 and bool(re.search(r"TX-|DD-|MD-", s))
+                    is_title = only_first and c == 0 and not is_file and not re.match(r"^(评估人|复核人|记录人|审核人)", s)
+                    if isinstance(ws.cell(start_row + r, c + 1), MergedCell):
+                        continue
                     cell = ws.cell(start_row + r, c + 1, s)
-                    font = Font(name="宋体", bold=bool(is_title), size=16 if is_title else (12 if only_first else 10))
+                    font = Font(name="宋体", bold=bool(is_title), size=14 if (is_title or is_file) else (12 if only_first else 10))
                     cell.font = font
                     cell.alignment = cell_align(s, r)
                     cell.border = thin
@@ -3129,26 +3321,32 @@ class Server(object):
         revision = next((s for s in sections if s.get("ref_type") == "revision"), None)
         body = [s for s in sections if s.get("ref_type") not in ("cover", "revision")]
         title = (self.__strip_num(cover.get("title")) if cover else "") or doc_title(obj.doc_type)
+        env_doc = (obj.doc_type or "") in ENV_DOC_TYPES
+        if env_doc:
+            body = [
+                s for s in body
+                if s.get("ref_type") != "basic_info" and self.__strip_num(s.get("title")) != "产品信息"
+            ]
+        else:
+            add_blank_lines(6)
+            write_center_title(title, size=22.0, bold=True)
+            add_blank_lines(4)
+            if cover:
+                for table in (cover.get("tables") or []):
+                    add_cover_grid(table)
 
-        add_blank_lines(6)
-        write_center_title(title, size=22.0, bold=True)
-        add_blank_lines(4)
-        if cover:
-            for table in (cover.get("tables") or []):
-                add_cover_grid(table)
+            document.add_page_break()
+            write_center_title("文件修订记录", size=14.0, bold=True)
+            add_blank_lines(2)
+            if revision:
+                for table in (revision.get("tables") or []):
+                    add_grid(table)
 
-        document.add_page_break()
-        write_center_title("文件修订记录", size=14.0, bold=True)
-        add_blank_lines(2)
-        if revision:
-            for table in (revision.get("tables") or []):
-                add_grid(table)
+            document.add_page_break()
+            write_center_title("目录", size=16.0, bold=True)
+            docx_util.insert_toc_field(document)
 
-        document.add_page_break()
-        write_center_title("目录", size=16.0, bold=True)
-        docx_util.insert_toc_field(document)
-
-        document.add_page_break()
+            document.add_page_break()
         idx = 0
         for node in body:
             name = self.__strip_num(node.get("title"))
