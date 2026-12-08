@@ -21,59 +21,83 @@ from .serv_product import product_scope_filter
 logger = logging.getLogger(__name__)
 
 
+_GENERIC_SHEETS = (
+    "全型号", "全部型号",
+    "单元测试用例", "集成测试用例", "系统测试用例", "用户测试用例", "测试用例",
+)
+_SHEET_SUFFIXES = ("单元测试用例", "集成测试用例", "系统测试用例", "用户测试用例", "测试用例")
+
+
 def _sheet_name(case) -> str:
-    return str(getattr(case, "sheet_name", None) or "").strip()
+    return norm_sheet(getattr(case, "sheet_name", None))
+
+
+def norm_sheet(name) -> str:
+    text = str(name or "").replace("\u0009", " ").replace("_x0009_", " ")
+    return " ".join(text.split())
+
+
+def sheet_core(name) -> str:
+    """去掉表名末尾的「集成测试用例」等后缀，便于和产品型号对齐。"""
+    text = norm_sheet(name)
+    for suffix in _SHEET_SUFFIXES:
+        if text.endswith(suffix) and text != suffix:
+            return text[: -len(suffix)].strip(" -_　")
+    return text
+
+
+def sheet_matches_model(sheet, model) -> bool:
+    sheet_n = norm_sheet(sheet)
+    model_n = norm_sheet(model)
+    if not sheet_n or not model_n:
+        return False
+    if sheet_n == model_n:
+        return True
+    core = sheet_core(sheet_n)
+    return bool(core) and core == model_n
 
 
 def _model_list(models) -> list:
     out = []
     for raw in models or []:
-        name = str(raw or "").strip()
+        name = norm_sheet(raw)
         if name and name not in out:
             out.append(name)
     return out
 
 
 def multi_model_groups(cases, models, fallback_title="测试用例") -> dict:
-    """按型号拆用例。
+    """按 Excel sheet 拆用例。每个 sheet 只留自己的用例，不把全部 sheet 抄进每一份。
 
-    有 sheet 名等于某个型号时：该型号只要自己的用例；对不上型号的 sheet（含「全型号」）各出一份，不抄进每个型号。
-    没有任何 sheet 对上型号时：按 sheet 名各出一份，不再按型号把全部用例复制多份。
+    models 保留给调用方，不再用来把同一批用例复制到每个型号。
     """
-    names = _model_list(models)
-    model_set = set(names)
-    any_match = bool(model_set) and any(_sheet_name(c) in model_set for c in cases)
     groups = {}
-    if any_match:
-        for model in names:
-            hit = [c for c in cases if _sheet_name(c) == model]
-            if hit:
-                groups[model] = hit
-        for c in cases:
-            name = _sheet_name(c)
-            if name in model_set:
-                continue
-            groups.setdefault(name or fallback_title, []).append(c)
-    else:
-        for c in cases:
-            groups.setdefault(_sheet_name(c) or fallback_title, []).append(c)
+    for c in cases:
+        name = _sheet_name(c) or fallback_title
+        groups.setdefault(name, []).append(c)
     if not groups:
         groups[fallback_title] = []
     return groups
 
 
-def multi_model_body(cases, models):
-    """已按型号拆开时，正文只用一份，其余作为附件。
+def multi_model_body(cases, models=None):
+    """多个 sheet 时正文只用一份，其余作为附件。
 
-    正文优先「全型号」，否则用第一个有用例的型号。没拆开时返回 None，调用方仍用全部用例。
+    正文优先「全型号」，其次阶段通称（如「集成测试用例」），都没有则用导入顺序的第一个 sheet。
+    只有一个 sheet 时返回 None，调用方仍用全部用例。
+    不要求 sheet 名与版本管理型号逐字相同。
     返回 (main_name, main_cases, annexes[(name, cases)])。
     """
-    names = _model_list(models)
-    if not names or not any(_sheet_name(c) in set(names) for c in cases):
+    groups = multi_model_groups(cases, models)
+    names = [name for name, rows in groups.items() if rows]
+    if len(names) <= 1:
         return None
-    groups = multi_model_groups(cases, names)
-    main = "全型号" if "全型号" in groups else next(iter(groups))
-    annexes = [(name, rows) for name, rows in groups.items() if name != main]
+    main = next((name for name in ("全型号", "全部型号") if groups.get(name)), None)
+    if main is None:
+        main = next((name for name in names if name in _GENERIC_SHEETS), None)
+    if main is None:
+        main = names[0]
+    annexes = [(name, list(groups[name])) for name in names if name != main]
     return main, list(groups.get(main) or []), annexes
 
 

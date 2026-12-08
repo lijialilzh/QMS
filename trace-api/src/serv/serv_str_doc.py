@@ -326,7 +326,7 @@ class Server(object):
 
     def __stage_rows(self, prod_id, stage, prev, with_design=False, srs_to_sds=None, sds_to_srs=None, known_srs=None, only_cases=None):
         """按阶段(测试集)取用例，按功能点分组：需求编号[/设计编号]/Case编号取段/功能点/用例个数/是否通过/备注。
-        多型号且 sheet 名对上型号时，正文只用一份（优先「全型号」），其余由附件带出。"""
+        同一阶段有多个 sheet 时，正文只用一份（优先「全型号」，其次「集成测试用例」这类通称，否则用第一个 sheet），其余由附件带出。"""
         if only_cases is not None:
             cases = list(only_cases)
         else:
@@ -432,7 +432,7 @@ class Server(object):
         return content
 
     def __sync_model_annexes(self, content, prod_id, srs_to_sds, sds_to_srs, known_srs):
-        """型号已拆开时，正文以外的型号各出一份附件，不计入 2.6.2 / 用例总数。"""
+        """同一阶段有多个 sheet 时，正文以外的 sheet 各出一份附件，不计入 2.6.2 / 用例总数。"""
         if not prod_id or not isinstance(content, dict):
             return
         old_prev = {}

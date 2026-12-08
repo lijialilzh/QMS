@@ -194,22 +194,25 @@ class Server(object):
         return rows
 
     def __cases_for_model(self, all_cases: List[TestCase], model: str, models: List[str] = None) -> List[TestCase]:
-        """sheet 名对上某个型号时，这一份只用该型号自己的用例，不把其它型号和全型号抄进来。
-        没有任何 sheet 对上型号时，仍用全部用例（导入文件没有按型号拆开）。"""
-        model = (model or "").strip()
-        names = []
-        for raw in list(models or []) + [model]:
-            name = str(raw or "").strip()
-            if name and name not in names:
-                names.append(name)
-        model_set = set(names)
+        """多个 sheet 时，这一份只用对得上该型号的用例。
+
+        sheet 名与型号相同，或去掉末尾「测试用例」后相同，都算对上。
+        「用户测试用例」「全型号」以及其它型号的 sheet 不抄进这一份；对不上则为空。
+        整个文件只有一个 sheet 时，各型号仍用这一份（文件没有按型号拆开）。
+        """
+        from .serv_test_set import norm_sheet, sheet_matches_model
 
         def sheet(c):
-            return (getattr(c, "sheet_name", None) or "").strip()
+            return norm_sheet(getattr(c, "sheet_name", None))
 
-        if model_set and any(sheet(c) in model_set for c in all_cases):
-            return [c for c in all_cases if sheet(c) == model]
-        return list(all_cases)
+        sheets = []
+        for c in all_cases:
+            name = sheet(c)
+            if name and name not in sheets:
+                sheets.append(name)
+        if len(sheets) <= 1:
+            return list(all_cases)
+        return [c for c in all_cases if sheet_matches_model(sheet(c), model)]
 
     @staticmethod
     def __result_map(grid: list) -> dict:
