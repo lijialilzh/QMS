@@ -229,7 +229,15 @@ const buildBarChartUrl = (title: string, cats: string[], series: { name: string;
         grid: { left: 50, right: 20, top: 40, bottom: 50 },
         xAxis: { type: "category", data: cats },
         yAxis: { type: "value", minInterval: 1 },
-        series: series.map((s) => ({ name: s.name, type: "bar", stack: s.stack, data: s.data, label: { show: true, position: s.stack ? "inside" : "top", fontSize: 10 } })),
+        series: series.map((s) => ({
+            name: s.name, type: "bar", stack: s.stack, data: s.data,
+            label: {
+                show: true,
+                position: s.stack ? "inside" : "top",
+                fontSize: 10,
+                formatter: (p: any) => (Number(p.value) ? String(p.value) : ""),
+            },
+        })),
     });
     const url = chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" });
     chart.dispose();

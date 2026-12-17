@@ -113,7 +113,7 @@ def _cell_text(value):
     return "" if text in ("<", "^") else text
 
 
-def _write_merged_table(document, table):
+def _write_merged_table(document, table, weights=None):
     """按 < 向左合并、^ 向上合并，写出和 Word 模版一致的表格。"""
     rows = [[str(cell if cell is not None else "") for cell in row] for row in table if isinstance(row, list)]
     if not rows:
@@ -125,9 +125,14 @@ def _write_merged_table(document, table):
     grid = document.add_table(rows=len(rows), cols=cols)
     grid.style = "Table Grid"
     _set_table_width(grid)
+    if weights and len(weights) == cols:
+        _set_col_widths(grid, weights)
+    equip = bool(weights)
     for r_idx, cells in enumerate(rows):
         for c_idx in range(cols):
-            _fill_cell(grid.cell(r_idx, c_idx), _cell_text(cells[c_idx]), bold=(r_idx == 0 and "<" not in cells and "^" not in cells))
+            text = _cell_text(cells[c_idx])
+            head = text.startswith("检验设备信息") or text.startswith("检验用的") or text in ("配置", "配置详情")
+            _fill_cell(grid.cell(r_idx, c_idx), text, bold=(r_idx == 0 and "<" not in cells and "^" not in cells) or (equip and head))
     for r_idx, cells in enumerate(rows):
         c_idx = 0
         while c_idx < cols:
@@ -152,6 +157,29 @@ def _write_merged_table(document, table):
             if end > r_idx:
                 grid.cell(r_idx, c_idx).merge(grid.cell(end, c_idx))
             r_idx = end + 1
+
+
+def _write_inspect_record_table(document, table):
+    """检验设备信息单独成表，左右配置各占一半，不跟检验项目挤同一列宽。"""
+    rows = [row for row in table if isinstance(row, list)]
+    start = next((i for i, row in enumerate(rows) if str(row[0] if row else "").startswith("检验设备信息")), -1)
+    if start < 0:
+        _write_table(document, rows)
+        return
+    end = start + 1
+    while end < len(rows) and not str(rows[end][0] if rows[end] else "").startswith("检验依据"):
+        end += 1
+    parts = []
+    if start:
+        parts.append((rows[:start], None))
+    parts.append((rows[start:end], [18, 32, 18, 32]))
+    if end < len(rows):
+        parts.append((rows[end:], None))
+    for part, weights in parts:
+        if weights:
+            _write_merged_table(document, part, weights)
+        else:
+            _write_table(document, part)
 
 
 def _write_table(document, table):
@@ -451,7 +479,10 @@ class Server(object):
             center_title(doc_title, 18)
             for node in sections:
                 for table in node.get("tables") or []:
-                    _write_table(document, table)
+                    if doc.kind == "inspect_record":
+                        _write_inspect_record_table(document, table)
+                    else:
+                        _write_table(document, table)
             document.save(output)
             output.seek(0)
             return

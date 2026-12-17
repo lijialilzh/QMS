@@ -240,6 +240,204 @@ def _inspect_spec():
 
 
 _JUDGE = "□合格\n□不合格"
+_EQUIP_SERVER = ("CPU", "内存", "GPU", "硬盘", "网卡", "操作系统")
+_EQUIP_CLIENT = ("CPU", "内存", "显示器分辨率", "操作系统", "浏览器")
+_DEVICE_KEYS = (
+    ("操作系统", "操作系统"),
+    ("处理器", "CPU"),
+    ("显示器分辨率", "显示器分辨率"),
+    ("分辨率", "显示器分辨率"),
+    ("浏览器版本", "浏览器"),
+    ("浏览器", "浏览器"),
+    ("固态硬盘", "硬盘"),
+    ("存储盘", "硬盘"),
+    ("硬盘", "硬盘"),
+    ("显存", "GPU"),
+    ("显卡", "GPU"),
+    ("CUDA", "GPU"),
+    ("FP16", "GPU"),
+    ("GPU", "GPU"),
+    ("CPU", "CPU"),
+    ("内存", "内存"),
+    ("网卡", "网卡"),
+)
+
+
+def _equipment_rows():
+    """检验设备信息：左侧服务器配置，右侧客户端配置。"""
+    rows = [
+        ["检验设备信息", "<", "<", "<"],
+        ["检验用的服务器配置（ ）", "<", "检验用的客户端配置（ ）", "<"],
+        ["配置", "配置详情", "配置", "配置详情"],
+    ]
+    count = max(len(_EQUIP_SERVER), len(_EQUIP_CLIENT))
+    for index in range(count):
+        left = _EQUIP_SERVER[index] if index < len(_EQUIP_SERVER) else ""
+        right = _EQUIP_CLIENT[index] if index < len(_EQUIP_CLIENT) else ""
+        rows.append([left, "", right, ""])
+    return rows
+
+
+def _match_device_key(line):
+    folded = line.lower()
+    for key, name in _DEVICE_KEYS:
+        if line.startswith(key) or folded.startswith(key.lower()):
+            return key, name
+    return "", ""
+
+
+def _parse_device_text(text):
+    """把「字段：值」多行设备说明拆成配置项。续行并进上一项。"""
+    fields = {}
+    current = ""
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        key, name = _match_device_key(line)
+        if name:
+            rest = line[len(key):].lstrip("：: \t").strip()
+            keep_line = (name == "GPU" and key not in ("GPU", "显卡")) or (name == "硬盘" and key != "硬盘")
+            piece = line if keep_line else rest
+            prev = fields.get(name, "")
+            fields[name] = (prev + "\n" + piece).strip() if prev and piece else (prev or piece)
+            current = name
+        elif current:
+            fields[current] = (fields.get(current, "") + "\n" + line).strip()
+    return fields
+
+
+def _plain_title(title):
+    return re.sub(r"^[\d.\s]+", "", str(title or "")).strip()
+
+
+def _sides_from_utr(content):
+    """用户测试报告「测试设备详情」：用户端、服务端的设备说明。"""
+    clients = []
+    server_text = ""
+
+    def take(table):
+        nonlocal server_text
+        if not table or not isinstance(table[0], list):
+            return
+        header = [str(cell or "") for cell in table[0]]
+        if not any("设备信息" in item for item in header):
+            return
+        info_i = next((i for i, item in enumerate(header) if "设备信息" in item), 1)
+        for row in table[1:]:
+            if not isinstance(row, list) or not row:
+                continue
+            label = str(row[0] or "").strip()
+            if label in ("", "<", "^"):
+                continue
+            info = str(row[info_i] if len(row) > info_i else "").strip()
+            if not info or info in ("<", "^"):
+                continue
+            if label.startswith("服务") and not server_text:
+                server_text = info
+            elif label.startswith("用户"):
+                clients.append(info)
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        if _plain_title(node.get("title")) == "测试设备详情":
+            for table in node.get("tables") or []:
+                take(table)
+        for child in node.get("children") or []:
+            walk(child)
+
+    if not isinstance(content, dict):
+        return None
+    for section in content.get("sections") or []:
+        walk(section)
+    if not server_text and not clients:
+        return None
+    client_text = ""
+    for text in clients:
+        low = text.lower()
+        if "windows 10" in low or "win10" in low or "win 10" in low:
+            client_text = text
+            break
+    if not client_text and clients:
+        client_text = clients[0]
+    return _parse_device_text(server_text), _parse_device_text(client_text)
+
+
+def _utr_equipment(prod_id):
+    """当前产品最新用户测试报告。没有时用同一产品名称下其它版本。"""
+    if not prod_id:
+        return {}, {}
+    from sqlalchemy import select
+
+    from ..model.product import Product
+    from ..model.utr_doc import UtrDoc
+    from ..utils.sql_ctx import db
+
+    def from_product(pid):
+        docs = db.session.execute(
+            select(UtrDoc).where(UtrDoc.product_id == pid).order_by(UtrDoc.id.desc())
+        ).scalars().all()
+        for doc in docs:
+            sides = _sides_from_utr(doc.content)
+            if sides:
+                return sides
+        return None
+
+    found = from_product(prod_id)
+    if not found:
+        product = db.session.execute(select(Product).where(Product.id == prod_id)).scalars().first()
+        name = (product.name or "").strip() if product else ""
+        if name:
+            ids = db.session.execute(
+                select(Product.id).where(Product.name == name, Product.id != prod_id).order_by(Product.id.desc())
+            ).scalars().all()
+            for pid in ids:
+                found = from_product(pid)
+                if found:
+                    break
+    server, client = found or ({}, {})
+    return server, client
+
+
+def _merge_device(base, extra):
+    out = dict(base or {})
+    for key, value in (extra or {}).items():
+        if value and not str(out.get(key) or "").strip():
+            out[key] = value
+    return out
+
+
+def _apply_equipment(table, prod_id):
+    """旧的单行换成左右配置表。配置详情只补空格，已手填的保留。"""
+    index = next((i for i, row in enumerate(table) if isinstance(row, list) and str(row[0] or "").startswith("检验设备信息")), -1)
+    if index < 0:
+        return
+    nxt = table[index + 1] if index + 1 < len(table) else None
+    old_text = ""
+    if not (isinstance(nxt, list) and str(nxt[0] or "").startswith("检验用的服务器配置")):
+        row = table[index]
+        if len(row) > 1 and str(row[1] or "").strip() not in ("", "<"):
+            old_text = str(row[1] or "")
+        table[index:index + 1] = _equipment_rows()
+    server, client = _utr_equipment(prod_id)
+    if old_text:
+        extra = _parse_device_text(old_text)
+        server = _merge_device(server, extra)
+        client = _merge_device(client, {k: extra.get(k, "") for k in ("显示器分辨率", "浏览器")})
+    for row in table[index:]:
+        if not isinstance(row, list):
+            continue
+        if str(row[0] or "").startswith("检验依据"):
+            break
+        while len(row) < 4:
+            row.append("")
+        left = str(row[0] or "").strip()
+        right = str(row[2] or "").strip()
+        if left in _EQUIP_SERVER and server.get(left) and not str(row[1] or "").strip():
+            row[1] = server[left]
+        if right in _EQUIP_CLIENT and client.get(right) and not str(row[3] or "").strip():
+            row[3] = client[right]
 
 
 def _inspect_record():
@@ -247,7 +445,7 @@ def _inspect_record():
         ["产品名称", "", "型号规格", ""],
         ["完整版本号", "", "序列号", ""],
         ["生产日期", "", "请验日期", ""],
-        ["检验设备信息：", "<", "<", "<"],
+        *_equipment_rows(),
         ["检验依据：", "<", "<", "<"],
         ["检验项目", "检验标准", "检验结果", "判定"],
         ["外观", "外包装完整无损，外部标记清晰完整", "", _JUDGE],
@@ -433,7 +631,11 @@ def _apply_product(content, product):
                 continue
             head = [str(cell or "").strip() for cell in table[0]]
             if head[:2] == ["型号", "描述"] and models:
-                table[:] = [["型号", "描述"]] + [[item, ""] for item in models]
+                kept = {}
+                for old in table[1:]:
+                    if isinstance(old, list) and old and str(old[0] or "").strip():
+                        kept[str(old[0]).strip()] = str(old[1] or "").strip() if len(old) > 1 else ""
+                table[:] = [["型号", "描述"]] + [[item, kept.get(item, "")] for item in models]
             elif head[:2] == ["规格、型号", "UDI"] and models:
                 kept = {}
                 for old in table[1:]:
@@ -984,6 +1186,7 @@ def _fill_inspect_record(content, product, version=""):
                 continue
             if str(table[0][0] or "") != "产品名称":
                 continue
+            _apply_equipment(table, prod_id)
             _set_by_label(table, "产品名称", name)
             _set_by_label(table, "完整版本号", full)
             _set_by_label(table, "生产日期", _design_transfer_date(prod_id, version))
@@ -1000,8 +1203,6 @@ def _fill_inspect_record(content, product, version=""):
                     row[1] = f"完整版本：{full}\n发布版本：{release}"
                 if str(row[0] or "").strip() == "备注" and note and len(row) > 1:
                     row[1] = note
-                if str(row[0] or "").startswith("检验设备信息") and len(row) > 1 and str(row[1] or "") == "<":
-                    row[1] = ""
                 if str(row[0] or "").startswith("检验人员") and inspector and len(row) > 1:
                     row[1] = inspector
                 if len(row) > 3 and str(row[2] or "").startswith("审核人员") and auditor:
@@ -1278,8 +1479,20 @@ def _fill_change_reviewers(content, product, version=""):
                     }.get(labels[0], "")
                     if len(row) > 1:
                         current = str(row[1] or "").strip()
+                        sign = _person_sign(who) if who else ""
+                        image = str(sign or "").startswith("data:image")
+                        plain = re.sub(r"\s+", " ", current).strip()
+                        who_plain = re.sub(r"\s+", " ", who).strip()
+                        rest = plain[len(who_plain):].strip() if who_plain and plain.startswith(who_plain) else None
+                        same_person = rest is not None and (rest == "" or bool(re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", rest)))
                         date_only = bool(re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", current))
-                        if not current or date_only:
+                        kept_date = current if date_only else (rest if rest and re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", rest or "") else "")
+                        if image and (not current or date_only or same_person):
+                            row[1] = "\n".join(part for part in (sign, kept_date or sign_when) if part)
+                        elif "data:image" in current:
+                            if sign_when and sign_when not in current:
+                                row[1] = current.rstrip() + "\n" + sign_when
+                        elif not current or date_only:
                             row[1] = "  ".join(part for part in (who, sign_when) if part)
                         elif sign_when and sign_when not in current:
                             row[1] = f"{current}  {sign_when}"

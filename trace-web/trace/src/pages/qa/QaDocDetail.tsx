@@ -62,13 +62,26 @@ const wordLayout = (table: any[]) => {
     return { rows, cols, skip, colspan, rowspan };
 };
 
+const splitCheckNote = (label: string) => {
+    const matched = String(label || "").match(/^(.*?)([　\s，,]*)(原因|行动)[：:]([\s\S]*)$/);
+    if (!matched) return { lead: label, sep: "", noteMark: "", note: "" };
+    return { lead: matched[1], sep: matched[2], noteMark: matched[3], note: matched[4] };
+};
+
+const joinCheckNote = (item: { lead: string; sep: string; noteMark: string; note: string }) => {
+    if (!item.noteMark) return item.lead;
+    return `${item.lead}${item.sep}${item.noteMark}：${item.note}`;
+};
+
 const checkItems = (text: string) => {
     const raw = String(text || "").trim();
-    if (raw === "□" || raw === "☑" || raw === "■") return [{ on: raw !== "□", label: "" }];
+    if (raw === "□" || raw === "☑" || raw === "■") return [{ on: raw !== "□", label: "", lead: "", sep: "", noteMark: "", note: "" }];
     const parts = raw.split(/(?=[□☑■☐])/).map((item) => item.trim()).filter(Boolean);
     if (!parts.length || !parts.every((item) => /^[□☑■☐]/.test(item))) return null;
-    if (parts.some((item) => /原因|行动/.test(item))) return null;
-    return parts.map((item) => ({ on: /^[☑■]/.test(item), label: item.replace(/^[□☑■☐]\s*/, "").trim() }));
+    return parts.map((item) => {
+        const label = item.replace(/^[□☑■☐]\s*/, "").trim();
+        return { on: /^[☑■]/.test(item), label, ...splitCheckNote(label) };
+    });
 };
 
 const checksExclusive = (items: { label: string }[]) => {
@@ -423,6 +436,53 @@ export default () => {
                                             setCell(tIndex, rIndex, cIndex, next, sIndex);
                                         };
                                         const inspectCols = kind === "inspect_record" && layout.cols === 4;
+                                        const equipStart = layout.rows.findIndex((row) => String(row[0] || "").startsWith("检验设备信息"));
+                                        const equipEnd = equipStart < 0 ? -1 : layout.rows.findIndex((row, index) => index > equipStart && String(row[0] || "").startsWith("检验依据"));
+                                        const equipStop = equipStart < 0 ? -1 : (equipEnd < 0 ? layout.rows.length : equipEnd);
+                                        const equipBlock = equipStart < 0 ? [] : layout.rows.slice(equipStart + 1, equipStop).map((item, offset) => ({ item, rIndex: equipStart + 1 + offset }));
+                                        const equipTitle = equipBlock.find(({ item }) => String(item[0] || "").startsWith("检验用的服务器配置"));
+                                        const equipRows = equipBlock.filter(({ item }) => String(item[0] || "") !== "配置" && !String(item[0] || "").startsWith("检验用的"));
+                                        const equipSide = (labelCol: number, valueCol: number) => (
+                                            <table style={{ borderCollapse: "collapse", width: "50%", tableLayout: "fixed" }}>
+                                                <colgroup>
+                                                    <col style={{ width: "36%" }} />
+                                                    <col style={{ width: "64%" }} />
+                                                </colgroup>
+                                                <tbody>
+                                                    <tr>
+                                                        <td colSpan={2} style={accHead}>
+                                                            <Input.TextArea
+                                                                variant="borderless"
+                                                                autoSize={{ minRows: 1, maxRows: 3 }}
+                                                                style={{ padding: 0, textAlign: "center", fontWeight: 600, color: "#334" }}
+                                                                value={String((equipTitle && equipTitle.item[labelCol]) || "")}
+                                                                disabled={readonly}
+                                                                onChange={(e) => equipTitle && setCell(tIndex, equipTitle.rIndex, labelCol, e.target.value, sIndex)}
+                                                            />
+                                                        </td>
+                                                    </tr>
+                                                    <tr>
+                                                        <td style={accHead}>配置</td>
+                                                        <td style={accHead}>配置详情</td>
+                                                    </tr>
+                                                    {equipRows.filter(({ item }) => String(item[labelCol] || "").trim()).map(({ item, rIndex }) => (
+                                                        <tr key={`${labelCol}-${rIndex}`}>
+                                                            <td style={accLabel}>{item[labelCol]}</td>
+                                                            <td style={accBase}>
+                                                                <Input.TextArea
+                                                                    variant="borderless"
+                                                                    autoSize={{ minRows: 1, maxRows: 6 }}
+                                                                    style={{ padding: 0, textAlign: "left", color: "#333" }}
+                                                                    value={String(item[valueCol] || "")}
+                                                                    disabled={readonly}
+                                                                    onChange={(e) => setCell(tIndex, rIndex, valueCol, e.target.value, sIndex)}
+                                                                />
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        );
                                         return (
                                         <div key={tIndex} style={{ marginTop: tIndex === 0 ? 0 : -1 }}>
                                             <table style={{ borderCollapse: "collapse", width: "100%", tableLayout: inspectCols ? "fixed" : "auto" }}>
@@ -435,7 +495,22 @@ export default () => {
                                                     </colgroup>
                                                 )}
                                                 <tbody>
-                                                    {layout.rows.map((row, rIndex) => (
+                                                    {layout.rows.map((row, rIndex) => {
+                                                        if (equipStart >= 0 && rIndex > equipStart && rIndex < equipStop) return null;
+                                                        if (rIndex === equipStart) {
+                                                            return (
+                                                                <tr key={rIndex}>
+                                                                    <td colSpan={4} style={{ border: "1px solid #9aa4b0", padding: 0, background: "#fff", verticalAlign: "top" }}>
+                                                                        <div style={{ padding: "8px 10px", fontWeight: 600, background: "#f5f7fa", color: "#555" }}>检验设备信息</div>
+                                                                        <div style={{ display: "flex", alignItems: "flex-start" }}>
+                                                                            {equipSide(0, 1)}
+                                                                            {equipSide(2, 3)}
+                                                                        </div>
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        }
+                                                        return (
                                                         <tr key={rIndex}>
                                                             {row.map((cell, cIndex) => {
                                                                 if (layout.skip[rIndex][cIndex] || cell === "<" || cell === "^") return null;
@@ -454,6 +529,47 @@ export default () => {
                                                                 return (
                                                                     <td key={cIndex} colSpan={layout.colspan[rIndex][cIndex]} rowSpan={layout.rowspan[rIndex][cIndex]} style={role === "head" ? accHead : role === "label" ? accLabel : accBase}>
                                                                         {items ? (
+                                                                            items.some((item) => item.noteMark) ? (
+                                                                                <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
+                                                                                    {items.map((item, index) => (
+                                                                                        <div key={index} style={{ display: "flex", alignItems: "flex-start", gap: 8, width: "100%" }}>
+                                                                                            <Checkbox
+                                                                                                disabled={autoLocked}
+                                                                                                checked={item.on}
+                                                                                                style={{ whiteSpace: "nowrap" }}
+                                                                                                onChange={(e) => {
+                                                                                                    const next = items.map((current, currentIndex) => {
+                                                                                                        if (currentIndex === index) return { ...current, on: e.target.checked };
+                                                                                                        if (e.target.checked && checksExclusive(items)) return { ...current, on: false };
+                                                                                                        return current;
+                                                                                                    });
+                                                                                                    writeChecks(rIndex, cIndex, next, cell);
+                                                                                                }}
+                                                                                            >{item.lead || item.label}</Checkbox>
+                                                                                            {item.noteMark ? (
+                                                                                                <div style={{ display: "flex", alignItems: "flex-start", flex: 1, minWidth: 0, gap: 4 }}>
+                                                                                                    <span style={{ whiteSpace: "nowrap", lineHeight: "22px" }}>{item.noteMark}：</span>
+                                                                                                    <Input.TextArea
+                                                                                                        variant="borderless"
+                                                                                                        autoSize={{ minRows: 1, maxRows: 4 }}
+                                                                                                        style={{ padding: 0, flex: 1, color: "#333" }}
+                                                                                                        value={item.note}
+                                                                                                        disabled={autoLocked}
+                                                                                                        onChange={(e) => {
+                                                                                                            const next = items.map((current, currentIndex) => {
+                                                                                                                if (currentIndex !== index) return current;
+                                                                                                                const updated = { ...current, note: e.target.value };
+                                                                                                                return { ...updated, label: joinCheckNote(updated) };
+                                                                                                            });
+                                                                                                            writeChecks(rIndex, cIndex, next, cell);
+                                                                                                        }}
+                                                                                                    />
+                                                                                                </div>
+                                                                                            ) : null}
+                                                                                        </div>
+                                                                                    ))}
+                                                                                </div>
+                                                                            ) : (
                                                                             <Space size={12} wrap>
                                                                                 {items.map((item, index) => (
                                                                                     <Checkbox
@@ -471,6 +587,7 @@ export default () => {
                                                                                     >{item.label}</Checkbox>
                                                                                 ))}
                                                                             </Space>
+                                                                            )
                                                                         ) : plain ? (
                                                                             signLines(cell) ? <SignText value={cell} /> : cell
                                                                         ) : signLines(cell) ? (
@@ -489,7 +606,8 @@ export default () => {
                                                                 );
                                                             })}
                                                         </tr>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </tbody>
                                             </table>
                                         </div>

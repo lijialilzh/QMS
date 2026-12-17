@@ -60,7 +60,7 @@ def _test_case_review_file_no(product_id: int, kind: str) -> str:
     from ..utils.sql_ctx import db
     kw = "用户测试用例" if kind == "用户测试" else "测试用例"
     rows = db.session.execute(
-        select(ProdDhf).where(ProdDhf.product_id == product_id)
+        select(ProdDhf).where(ProdDhf.prod_id == product_id)
     ).scalars().all()
     for row in rows:
         name = str(getattr(row, "name", "") or "")
