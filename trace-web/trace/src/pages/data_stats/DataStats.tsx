@@ -1,6 +1,6 @@
 import "./DataStats.less";
 import { Alert, Button, Input, Radio, Space, Spin, Table, Tabs, message } from "antd";
-import { FolderOpenOutlined, DownloadOutlined, CloudServerOutlined, UploadOutlined } from "@ant-design/icons";
+import { FolderOpenOutlined, DownloadOutlined, CloudServerOutlined, UploadOutlined, CloseOutlined } from "@ant-design/icons";
 import { useMemo, useRef, useEffect } from "react";
 import { useData } from "@/common";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
@@ -113,6 +113,26 @@ const writtenDocsContent = (head: string, docs: WrittenDoc[]) => {
             ))}
         </div>
     );
+};
+
+let noticeSeq = 0;
+/** 文件清单这类提示：短时间自动消失，右侧可马上关掉。 */
+const notice = (type: "success" | "warning", content: any, duration = 3) => {
+    const key = `stats-notice-${++noticeSeq}`;
+    message.open({
+        key,
+        type,
+        duration,
+        content: (
+            <span style={{ display: "inline-flex", alignItems: "flex-start", gap: 8 }}>
+                <span>{content}</span>
+                <CloseOutlined
+                    onClick={() => message.destroy(key)}
+                    style={{ cursor: "pointer", marginTop: 3, color: "rgba(0,0,0,.45)" }}
+                />
+            </span>
+        ),
+    });
 };
 
 const isAlreadyExist = (msg: any) => /exist|已存在|msg_obj_exist/i.test(String(msg || ""));
@@ -579,9 +599,19 @@ export default () => {
         loadFromDoc(productId, kind);
     };
 
+    const dotDay = (raw: any) => {
+        const m = String(raw ?? "").trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (!m) return "";
+        return `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}`;
+    };
+    const dotToday = () => {
+        const d = new Date();
+        return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+    };
+    /** dateModule：false 不改上传日；"" 全部模块记今天；模块名只记这一份。 */
     const writeOneStatsDoc = (
         productId: number, kind: StatsKind, rows: CaseRow[], tlRows: any[], members: any[], source: string,
-        annPack?: AnnPack | null,
+        annPack?: AnnPack | null, dateModule: string | false = false,
     ) => {
         const cur = ctxRef.current;
         const meta = KIND_DOC[kind];
@@ -620,10 +650,19 @@ export default () => {
                 });
                 if (kind === "ann") {
                     if (annPack) {
-                        const byModule: Record<string, { rows: CaseRow[]; source: string }> = {};
+                        const prev = (rec && rec.case_modules) || {};
+                        const today = dotToday();
+                        const savedDay = dotDay(doc.update_time);
+                        const byModule: Record<string, { rows: CaseRow[]; source: string; uploadedAt: string }> = {};
                         annPack.modules.forEach((m) => {
                             if (!Object.prototype.hasOwnProperty.call(annPack.rows, m)) return;
-                            byModule[m] = { rows: annPack.rows[m] || [], source: annPack.sources[m] || "" };
+                            const old = prev[m] || {};
+                            const kept = String(old.uploadedAt || old.uploaded_at || "").trim() || savedDay;
+                            byModule[m] = {
+                                rows: annPack.rows[m] || [],
+                                source: annPack.sources[m] || "",
+                                uploadedAt: dateModule === "" || dateModule === m ? today : kept,
+                            };
                         });
                         section.case_modules = byModule;
                     } else if (rec && rec.case_modules) {
@@ -644,14 +683,14 @@ export default () => {
         });
     };
 
-    const writeStatsDoc = (productId: number, kind: StatsKind, rows: CaseRow[], source: string, annPack?: AnnPack | null) => {
+    const writeStatsDoc = (productId: number, kind: StatsKind, rows: CaseRow[], source: string, annPack?: AnnPack | null, dateModule: string | false = false) => {
         return Promise.all([
             ApiTimeline.list_timeline({ prod_id: productId }).catch(() => null),
             ApiMember.list_project_member({ prod_id: productId, page_index: 0, page_size: 1000 }).catch(() => null),
         ]).then(([tl, mb]: any[]) => {
             const tlRows = tl && tl.code === Api.C_OK ? ((tl.data && tl.data.rows) || []) : [];
             const members = mb && mb.code === Api.C_OK ? ((mb.data && mb.data.rows) || []) : [];
-            return Promise.all([writeOneStatsDoc(productId, kind, rows, tlRows, members, source, annPack)]).then((results) => {
+            return Promise.all([writeOneStatsDoc(productId, kind, rows, tlRows, members, source, annPack, dateModule)]).then((results) => {
                 const ok = results.filter((r) => r.status === "ok");
                 const skip = results.filter((r) => r.status === "skip");
                 const failed = results.filter((r) => r.status === "error");
@@ -962,7 +1001,7 @@ export default () => {
                 return true;
             }
             if (match.emptyList || (match.missed || []).length) {
-                message.warning(`${hospitalMissText(kind, match, false)}。请修改 TXID 后再写入，本次未写入`, 10);
+                notice("warning", `${hospitalMissText(kind, match, false)}。请修改 TXID 后再写入，本次未写入`);
                 return true;
             }
             return false;
@@ -970,7 +1009,7 @@ export default () => {
         return hospitalP.then((match) => {
             if (blocked(match)) return { hospitalMiss: true };
             const laterHospital = kind === "ann" ? Promise.resolve(null) : matchCaseHospitals(productId, rows);
-            return writeStatsDoc(productId, kind, rows, source, annPack)
+            return writeStatsDoc(productId, kind, rows, source, annPack, kind === "ann" && !statsOnly ? (module || "") : false)
             .then((stats: any) => {
                 if (statsOnly || kind !== "ann") {
                     return { stats, ann: null as any };
@@ -1006,7 +1045,7 @@ export default () => {
                 const hospitalMiss = !!(match && (match.failed || (match.missed || []).length));
                 const head = tip ? String(tip).replace(/，(并)?已写入.*$/, "") : "";
                 if (hospitalMiss) {
-                    message.warning([head, hospitalMissText(kind, match, stats?.status === "ok")].filter(Boolean).join("；"), 10);
+                    notice("warning", [head, hospitalMissText(kind, match, stats?.status === "ok")].filter(Boolean).join("；"));
                     return { hospitalMiss: true };
                 }
                 if (tip === false) return { hospitalMiss: false };
@@ -1018,10 +1057,10 @@ export default () => {
                 ];
                 const modelN = written.filter((d) => d.kind === "model").length;
                 if (written.length) {
-                    message.success(writtenDocsContent(
+                    notice("success", writtenDocsContent(
                         [head, `已写入 ${written.length} 份${modelN ? "" : "数据"}文件：`].filter(Boolean).join("；"),
                         written,
-                    ), 10);
+                    ));
                 } else if (head) {
                     message.success(head);
                 }
@@ -1045,7 +1084,7 @@ export default () => {
         ensureMissingDocs(productId).then((ens) => {
             ens.errors.forEach((msg) => message.warning(msg));
             if (ens.created) {
-                message.success(writtenDocsContent(`已按模板新建 ${ens.created} 份缺失文档：`, ens.docs), 10);
+                notice("success", writtenDocsContent(`已按模板新建 ${ens.created} 份缺失文档：`, ens.docs));
             } else if (!ens.errors.length) {
                 message.info("已有文件未替换，没有需要新建的模板");
             }

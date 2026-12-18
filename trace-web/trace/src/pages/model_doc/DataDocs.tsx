@@ -89,6 +89,7 @@ export default () => {
         products: [],
         modulesByProduct: {} as Record<string, string[]>,
         chaptersByProduct: {} as Record<string, { id: number; name: string }[]>,
+        chaptersLoaded: false,
         versionOptions: [] as { value: string; label: string }[],
         exportingId: 0,
         editingFileNoId: 0,
@@ -129,7 +130,7 @@ export default () => {
     const addModules = navModules(addProductId);
     useEffect(() => {
         if (!isGroup && !ruleList) {
-            dispatch({ modulesByProduct: {}, chaptersByProduct: {} });
+            dispatch({ modulesByProduct: {}, chaptersByProduct: {}, chaptersLoaded: true });
             return;
         }
         ApiAlgo.list_prod_algo_module({ page_index: 0, page_size: 10000 }).then((res: any) => {
@@ -137,9 +138,10 @@ export default () => {
             dispatch({ modulesByProduct: namesByProduct(rows) });
         }).catch(() => dispatch({ modulesByProduct: {} }));
         if (!perModule && !ruleList) {
-            dispatch({ chaptersByProduct: {} });
+            dispatch({ chaptersByProduct: {}, chaptersLoaded: true });
             return;
         }
+        if (!Object.keys(chaptersByProduct).length) dispatch({ chaptersLoaded: false });
         ApiChapter.list_prod_algo_chapter({ page_index: 0, page_size: 10000 }).then((res: any) => {
             const rows = res && res.code === ApiChapter.C_OK ? (res.data?.rows || []) : [];
             const grouped: Record<string, { id: number; name: string; sort: number }[]> = {};
@@ -153,8 +155,8 @@ export default () => {
             Object.keys(grouped).forEach((id) => {
                 out[id] = grouped[id].sort((a, b) => a.sort - b.sort || a.id - b.id).map(({ id: cid, name }) => ({ id: cid, name }));
             });
-            dispatch({ chaptersByProduct: out });
-        }).catch(() => dispatch({ chaptersByProduct: {} }));
+            dispatch({ chaptersByProduct: out, chaptersLoaded: true });
+        }).catch(() => dispatch({ chaptersByProduct: {}, chaptersLoaded: true }));
     }, [type]);
     useEffect(() => {
         Api.list_data_doc({
@@ -259,8 +261,9 @@ export default () => {
                     message.success(ts("save_success"));
                     dispatch({ dlgType: null });
                     const newId = res.data?.id;
+                    const savedType = res.data?.doc_type || docType;
                     if (newId) {
-                        navigate(`/data_docs/${docType}/edit/${newId}`);
+                        navigate(`/data_docs/${savedType}/edit/${newId}`);
                     } else {
                         doSearch(queryForm.getFieldsValue(), 1, data.pageSize);
                     }
@@ -380,10 +383,11 @@ export default () => {
                         : isExamModuleType(value) ? examModuleChapterId(value) : 0;
                 const chapterName = chapterId ? chapterNameById[chapterId] : "";
                 const navNames = modulesByProduct[String(row.product_id)] || [];
+                const gone = data.chaptersLoaded ? "已删除的模块" : "";
                 const name = ruleList
-                    ? (!chapterId ? "未对应模块" : !chapterName ? "已删除的模块" : navNames.includes(chapterName) ? chapterName : `${chapterName}（非导航）`)
+                    ? (!chapterId ? "未对应模块" : !chapterName ? gone : navNames.includes(chapterName) ? chapterName : `${chapterName}（非导航）`)
                     : chapterId
-                        ? (chapterName || "已删除的模块")
+                        ? (chapterName || gone)
                         : perModule ? "未对应模块" : moduleNameOf(groupTypes, navNames, value);
                 return (
                     <span
@@ -513,7 +517,7 @@ export default () => {
                     <Button type="primary" onClick={() => {
                         addForm.resetFields();
                         addForm.setFieldValue("version", "A0");
-                        addForm.setFieldValue("module", ruleList ? undefined : 0);
+                        addForm.setFieldValue("module", (ruleList || perModule) ? undefined : 0);
                         dispatch({ dlgType: DlgTypes.add });
                         loadProducts(data, dispatch);
                     }}>

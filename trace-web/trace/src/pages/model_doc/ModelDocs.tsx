@@ -91,6 +91,7 @@ export default () => {
         products: [],
         modulesByProduct: {} as Record<string, string[]>,
         chaptersByProduct: {} as Record<string, { id: number; name: string }[]>,
+        chaptersLoaded: false,
         versionOptions: [] as { value: string; label: string }[],
         exportingId: 0,
         mergingExport: false,
@@ -114,7 +115,7 @@ export default () => {
     const moduleLabel = (pid: any, docType: string) => {
         if (!isModelModuleType(docType)) return "未对应模块";
         const ch = chapterOf(pid, docType);
-        if (!ch) return "已删除的模块";
+        if (!ch) return data.chaptersLoaded ? "已删除的模块" : "";
         return isNav(pid, ch.name) ? ch.name : `${ch.name}（非导航）`;
     };
     /** 筛选：该产品全部章节模块（非导航的带标注）+ 未对应模块；新增：只列导航模块。 */
@@ -130,17 +131,18 @@ export default () => {
         .map((c: any) => ({ value: c.id, label: c.name }));
     useEffect(() => {
         if (!isGroup) {
-            dispatch({ modulesByProduct: {}, chaptersByProduct: {} });
+            dispatch({ modulesByProduct: {}, chaptersByProduct: {}, chaptersLoaded: true });
             return;
         }
+        if (!Object.keys(chaptersByProduct).length) dispatch({ chaptersLoaded: false });
         ApiAlgo.list_prod_algo_module({ page_index: 0, page_size: 10000 }).then((res: any) => {
             const rows = res && res.code === ApiAlgo.C_OK ? (res.data?.rows || []) : [];
             dispatch({ modulesByProduct: namesByProduct(rows) });
         }).catch(() => dispatch({ modulesByProduct: {} }));
         ApiChapter.list_prod_algo_chapter({ page_index: 0, page_size: 10000 }).then((res: any) => {
             const rows = res && res.code === ApiChapter.C_OK ? (res.data?.rows || []) : [];
-            dispatch({ chaptersByProduct: chaptersOf(rows) });
-        }).catch(() => dispatch({ chaptersByProduct: {} }));
+            dispatch({ chaptersByProduct: chaptersOf(rows), chaptersLoaded: true });
+        }).catch(() => dispatch({ chaptersByProduct: {}, chaptersLoaded: true }));
     }, [type]);
     useEffect(() => {
         Api.list_model_doc({

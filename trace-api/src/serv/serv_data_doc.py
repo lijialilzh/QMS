@@ -245,6 +245,82 @@ def base_doc_type(doc_type):
     return ep[0] if ep else doc_type
 
 
+def _module_doc_kind(doc_type):
+    """按模块建的文档：返回 (模块名, 种类)。种类用来限定 DHF 文件名。"""
+    if anno_rule_chapter_id(doc_type) is not None:
+        return str(getattr(_anno_rule_chapter(doc_type), "name", "") or "").strip(), "anno"
+    parts = module_record_parts(doc_type)
+    if parts:
+        ch = module_record_chapter(doc_type)
+        return str(getattr(ch, "name", "") or "").strip(), parts[0]
+    ep = exam_parts(doc_type)
+    if ep:
+        ch = _exam_chapter(ep[1])
+        return str(getattr(ch, "name", "") or "").strip(), exam_group_of_base(ep[0]) or ""
+    return "", ""
+
+
+_MODULE_FILE_TOKEN = {
+    "anno": "MD-002",
+    "dd_005": "DD-005",
+    "dd_008": "DD-008",
+    "dd_009": "DD-009",
+    "dd_013_first": "DD-013",
+    "dd_013_periodic": "DD-013",
+    "dd_013_daily": "DD-013",
+}
+
+
+def _module_chapter_id(doc_type):
+    cid = anno_rule_chapter_id(doc_type)
+    if cid is not None:
+        return cid
+    parts = module_record_parts(doc_type)
+    if parts:
+        return parts[1]
+    ep = exam_parts(doc_type)
+    return ep[1] if ep else None
+
+
+def _module_seq(prod_id, chapter_id):
+    """有名称的章节模块按排序从 1 开始。空名称不占号。"""
+    if not prod_id or not chapter_id:
+        return 0
+    rows = db.session.execute(
+        select(ProdAlgoChapter).where(ProdAlgoChapter.prod_id == prod_id)
+        .order_by(ProdAlgoChapter.sort_order.asc(), ProdAlgoChapter.id.asc())
+    ).scalars().all()
+    seq = 0
+    for row in rows:
+        if not str(row.name or "").strip():
+            continue
+        seq += 1
+        if row.id == chapter_id:
+            return seq
+    return 0
+
+
+def module_dhf_file_no(prod_id, doc_type):
+    """按模块顺序编号：第一个模块 01，之后 02、03、04。前缀用当前产品代码。"""
+    _name, kind = _module_doc_kind(doc_type)
+    token = _MODULE_FILE_TOKEN.get(kind)
+    seq = _module_seq(prod_id, _module_chapter_id(doc_type))
+    if not token or seq < 1:
+        return ""
+    product = db.session.get(Product, prod_id)
+    code = (getattr(product, "product_code", None) or "").strip()
+    if not code:
+        return ""
+    return f"TX-TF-{code}-{token}-{seq:02d}-A0"
+
+
+def resolve_module_file_no(prod_id, doc_type, version):
+    hit = module_dhf_file_no(prod_id, doc_type)
+    if not hit:
+        return ""
+    return sync_file_no_version(hit, version) or hit
+
+
 def module_record_chapter(doc_type):
     parts = module_record_parts(doc_type)
     if not parts:
@@ -267,7 +343,7 @@ def ensure_module_records(prod_id, chapter_id):
         if hit:
             continue
         row = DataDoc(product_id=prod_id, doc_type=doc_type, version="A0", change_log="按算法模块自动建档")
-        row.file_no = serv_review_util.resolve_doc_file_no(prod_id, None, "A0", doc_type) or None
+        row.file_no = resolve_module_file_no(prod_id, doc_type, "A0") or None
         row.content = Server()._Server__normalize_content(None, doc_type, product_id=prod_id)
         db.session.add(row)
         made += 1
@@ -282,7 +358,7 @@ def ensure_module_records(prod_id, chapter_id):
             continue
         doc_type = f"{pick_exam_base(group, name)}_m{chapter_id}"
         row = DataDoc(product_id=prod_id, doc_type=doc_type, version="A0", change_log="按算法模块自动建档")
-        row.file_no = serv_review_util.resolve_doc_file_no(prod_id, None, "A0", doc_type) or None
+        row.file_no = resolve_module_file_no(prod_id, doc_type, "A0") or None
         row.content = Server()._Server__normalize_content(None, doc_type, product_id=prod_id)
         db.session.add(row)
         made += 1
@@ -348,7 +424,7 @@ def ensure_anno_rule_docs(prod_id):
         if hit:
             continue
         row = DataDoc(product_id=prod_id, doc_type=doc_type, version="A0", change_log="按算法模块自动建档")
-        row.file_no = serv_review_util.resolve_doc_file_no(prod_id, None, "A0", ANNO_RULE_BASE) or None
+        row.file_no = resolve_module_file_no(prod_id, doc_type, "A0") or None
         row.content = Server()._Server__default_content(doc_type, prod_id)
         try:
             with db.session.begin_nested():
@@ -656,30 +732,16 @@ class Server(object):
         if not modules:
             return
 
-        def match_module(name, old_titles):
-            """按名匹配旧「（N）xxx」子章节，去掉编号后比较，含模糊匹配。"""
+        def match_module(name, old_titles, used):
+            """只按模块名精确对应。肺结节检测不能套到肺结节分割。"""
             key = re.sub(r"^[（(]\d+[）)]", "", str(name)).strip()
+            key_core = key.replace("模块", "").strip()
             for ot in old_titles:
+                if ot in used:
+                    continue
                 old_key = re.sub(r"^[（(]\d+[）)]", "", str(ot)).strip()
                 old_core = old_key.replace("模块", "").strip()
-                key_core = key.replace("模块", "").strip()
-                if old_key == key or old_core == key_core:
-                    return ot
-                # 相似度：最长公共子串≥3字
-                m, n = len(key_core), len(old_core)
-                if m == 0 or n == 0:
-                    continue
-                prev = [0] * (n + 1)
-                common = 0
-                for i in range(1, m + 1):
-                    cur = [0] * (n + 1)
-                    for j in range(1, n + 1):
-                        if key_core[i - 1] == old_core[j - 1]:
-                            cur[j] = prev[j - 1] + 1
-                            if cur[j] > common:
-                                common = cur[j]
-                    prev = cur
-                if common >= 3:
+                if old_key == key or (key_core and old_core == key_core):
                     return ot
             return None
 
@@ -701,8 +763,11 @@ class Server(object):
                 old_titles = list(old_map.keys())
                 default_template = old_children[0]
                 new_children = []
+                used_titles = set()
                 for idx, name in enumerate(modules, start=1):
-                    matched_title = match_module(name, old_titles)
+                    matched_title = match_module(name, old_titles, used_titles)
+                    if matched_title:
+                        used_titles.add(matched_title)
                     if matched_title:
                         child = copy.deepcopy(old_map[matched_title])
                         child["title"] = f"（{idx}）{name}"
@@ -1096,21 +1161,30 @@ class Server(object):
             obj.product_version = product.full_version
             obj.product_full_version = product.full_version
             obj.product_type_code = product.type_code
-            resolved = serv_review_util.resolve_doc_file_no(product.id, "", obj.version, key)
+            is_mod = bool(
+                anno_rule_chapter_id(row.doc_type) is not None
+                or module_record_parts(row.doc_type)
+                or exam_parts(row.doc_type)
+            )
+            resolved = resolve_module_file_no(product.id, row.doc_type, obj.version) if is_mod else ""
+            if not is_mod:
+                resolved = serv_review_util.resolve_doc_file_no(product.id, "", obj.version, key)
             stored = (obj.file_no or "").strip()
             parts = stored.split("-")
             token = parts[2] if len(parts) >= 3 and parts[0].upper() == "TX" and parts[1].upper() == "TF" else ""
             prod_code = (getattr(product, "product_code", "") or "").strip()
-            # 空编号按 DHF 带出。已存编号的产品代号不是当前产品代码（如模板里的 RUS）时，按本类型重新取，避免「数据标注需求」沿用「反馈」的编号。
+
+            def _stem(no):
+                bits = str(no or "").split("-")
+                if bits and re.match(r"^A\d+$", bits[-1], re.I):
+                    bits = bits[:-1]
+                return "-".join(bits).upper()
+
+            # 空编号按规则带出。已存编号的产品代号不是当前产品代码时重取。
+            # 按模块建的文件，序号按模块顺序重取。手填的非 TX-TF 编号不动。
             if resolved and (not stored or (token and prod_code and token != prod_code)):
                 obj.file_no = resolved
-            elif resolved and stored and token and str(key or "").startswith("dd_005"):
-                # 产品代号已经对上、但序号还是别的文件（如整理记录 DD-003）时，按本培训记录标题重取。手填的非 TX-TF 编号不动。
-                def _stem(no):
-                    parts = str(no or "").split("-")
-                    if parts and re.match(r"^A\d+$", parts[-1], re.I):
-                        parts = parts[:-1]
-                    return "-".join(parts).upper()
+            elif resolved and stored and token and (is_mod or str(key or "").startswith("dd_005")):
                 if _stem(stored) != _stem(resolved):
                     obj.file_no = resolved
         obj.file_no = sync_file_no_version(obj.file_no or "", getattr(row, "version", None) or "") or obj.file_no
@@ -1766,8 +1840,75 @@ class Server(object):
                         break
                     r2 += 1
                 if r2 > r:
+                    for rr in range(r + 1, r2 + 1):
+                        table.cell(rr, col).text = ""
                     table.cell(r, col).merge(table.cell(r2, col))
                 r = r2 + 1
+
+    @staticmethod
+    def __set_table_widths(table, widths):
+        table.autofit = False
+        tbl_pr = table._tbl.tblPr
+        layout = tbl_pr.find(qn("w:tblLayout"))
+        if layout is None:
+            layout = OxmlElement("w:tblLayout")
+            tbl_pr.append(layout)
+        layout.set(qn("w:type"), "fixed")
+        grid = table._tbl.find(qn("w:tblGrid"))
+        if grid is not None:
+            for old in list(grid):
+                grid.remove(old)
+            for w in widths:
+                col = OxmlElement("w:gridCol")
+                col.set(qn("w:w"), str(w))
+                grid.append(col)
+        for row in table.rows:
+            cells = row.cells
+            seen = set()
+            for i, w in enumerate(widths):
+                if i >= len(cells):
+                    break
+                tc = cells[i]._tc
+                if id(tc) in seen:
+                    continue
+                seen.add(id(tc))
+                tc_pr = tc.get_or_add_tcPr()
+                tc_w = tc_pr.find(qn("w:tcW"))
+                if tc_w is None:
+                    tc_w = OxmlElement("w:tcW")
+                    tc_pr.append(tc_w)
+                tc_w.set(qn("w:w"), str(w))
+                tc_w.set(qn("w:type"), "dxa")
+
+    def __fit_asset_table(self, table):
+        self.__set_table_widths(table, [2400, 6800, 3400, 2200])
+
+    def __fit_check_table(self, table, leaves):
+        weights = []
+        for col in leaves:
+            kind = col.get("type")
+            if kind == "date":
+                weights.append(16)
+            elif kind == "problem":
+                weights.append(20)
+            elif kind == "checker":
+                weights.append(12)
+            else:
+                weights.append(8)
+        total = sum(weights) or 1
+        self.__set_table_widths(table, [max(700, int(w * 14800 / total)) for w in weights])
+
+    def __stamp_env_page(self, document):
+        """周检表横向排。方向写进 w:orient，避免只改宽高时被当成竖向。"""
+        for section in document.sections:
+            pg_sz = section._sectPr.find(qn("w:pgSz"))
+            if pg_sz is None:
+                pg_sz = OxmlElement("w:pgSz")
+                section._sectPr.insert(0, pg_sz)
+            pg_sz.set(qn("w:w"), "16838")
+            pg_sz.set(qn("w:h"), "11906")
+            pg_sz.set(qn("w:orient"), "landscape")
+            pg_sz.set(qn("w:code"), "9")
 
     @staticmethod
     def __is_asset_grid(tb):
@@ -2041,11 +2182,12 @@ class Server(object):
             rows = [["env_check", kind, code]]
             for w in weeks:
                 p = prev.get(w) or []
+                same = len(p) == len(defaults) + 3
                 marks = []
                 for i, d in enumerate(defaults):
-                    v = str(p[i + 1] if i + 1 < len(p) else "").strip()
+                    v = str(p[i + 1] if same and i + 1 < len(p) else "").strip()
                     marks.append(v if v in ("是", "否") else d)
-                problem = str(p[len(defaults) + 1] if len(p) > len(defaults) + 1 else "").strip() or "无"
+                problem = str(p[len(defaults) + 1] if same and len(p) > len(defaults) + 1 else "").strip() or "无"
                 rows.append([w] + marks + [problem, checker])
             tables.append(rows)
         node["tables"] = tables
@@ -2096,12 +2238,20 @@ class Server(object):
             payload["doc_type"] = doc_type
             row = DataDoc(**payload)
             row.id = None
-            no_key = ANNO_RULE_BASE if anno_rule_chapter_id(doc_type) is not None else doc_type
-            row.file_no = serv_review_util.resolve_doc_file_no(form.product_id, form.file_no, form.version, no_key) or None
+            is_mod = bool(
+                anno_rule_chapter_id(doc_type) is not None
+                or module_record_parts(doc_type)
+                or exam_parts(doc_type)
+            )
+            if is_mod and not (form.file_no or "").strip():
+                row.file_no = resolve_module_file_no(form.product_id, doc_type, form.version) or None
+            else:
+                no_key = ANNO_RULE_BASE if anno_rule_chapter_id(doc_type) is not None else doc_type
+                row.file_no = serv_review_util.resolve_doc_file_no(form.product_id, form.file_no, form.version, no_key) or None
             row.content = self.__normalize_content(row.content, doc_type, product_id=form.product_id)
             db.session.add(row)
             db.session.commit()
-            return Resp.resp_ok(data=DataDocForm(id=row.id))
+            return Resp.resp_ok(data=DataDocForm(id=row.id, doc_type=doc_type))
         except Exception:
             logger.exception("")
             db.session.rollback()
@@ -2679,6 +2829,53 @@ class Server(object):
         return rows, spans
 
     @staticmethod
+    def __clamp_dd005_body(rows, spans):
+        """培训内容概述/详情/考核方式/培训结果的正文横向铺到行尾。名单姓名格不并。"""
+        if not spans:
+            return rows, spans
+        c_n = max((len(r) for r in spans), default=0)
+        if c_n < 2:
+            return rows, spans
+        text_labels = ("培训内容概述", "培训内容详情", "培训考核方式", "培训结果")
+        name_labels = ("参与培训人员名单", "审核人员", "考核通过人员", "检查人员")
+
+        def norm(s):
+            return re.sub(r"\s+", "", str(s or ""))
+
+        def cell(r, c):
+            if r >= len(rows) or c >= len(rows[r] or []):
+                return ""
+            return str((rows[r] or [None])[c] or "")
+
+        in_text = False
+        for r, _row in enumerate(rows or []):
+            a = norm(cell(r, 0))
+            if any(a.startswith(lab) for lab in name_labels):
+                in_text = False
+                continue
+            is_label = any(a.startswith(lab) for lab in text_labels)
+            cont = (not a) and in_text and bool(norm(cell(r, 1)))
+            if is_label:
+                in_text = a.startswith("培训内容")
+            elif not cont:
+                if a:
+                    in_text = False
+                continue
+            if r >= len(spans) or spans[r][1].get("skip"):
+                continue
+            sp = spans[r][1]
+            old = int(sp.get("col") or 1)
+            for c in range(2, min(1 + old, c_n)):
+                spans[r][c]["skip"] = False
+                spans[r][c]["col"] = 1
+                spans[r][c]["row"] = 1
+            for c in range(2, c_n):
+                spans[r][c]["skip"] = True
+                spans[r][c]["col"] = 1
+                spans[r][c]["row"] = 1
+            sp["col"] = c_n - 1
+        return rows, spans
+
     def __clamp_dd012_body(rows, spans):
         if not spans:
             return rows, spans
@@ -2856,6 +3053,30 @@ class Server(object):
             return name
 
         def write_table(ws, grid, start_row=1):
+            doc_type_now = str(getattr(obj, "doc_type", "") or "")
+            if base_doc_type(doc_type_now).startswith("dd_005"):
+                kept = []
+                for row in grid or []:
+                    if isinstance(row, list) and any(str(c or "").strip() for c in row):
+                        kept.append(list(row))
+                grid = kept
+                file_no = str(obj.file_no or "").strip()
+                if file_no:
+                    for i, row in enumerate(grid):
+                        head = str(row[0] if row else "").strip()
+                        if not head.endswith("人员培训记录"):
+                            continue
+                        if any(str(c or "").strip() for c in row[1:]):
+                            continue
+                        if i + 1 < len(grid):
+                            nxt = str(grid[i + 1][0] if grid[i + 1] else "").strip()
+                            if re.search(r"TX-|DD-|MD-", nxt):
+                                grid[i + 1][0] = file_no
+                                break
+                        blank = [""] * max(len(row), 1)
+                        blank[0] = file_no
+                        grid.insert(i + 1, blank)
+                        break
             if str(getattr(obj, "doc_type", "") or "") == "dd_003":
                 grid = self.__strip_dd003_banner(grid)
             rows, spans = self.__grid_spans(grid)
@@ -2871,6 +3092,8 @@ class Server(object):
                 rows, spans = self.__clamp_dd013_exam_rows(rows, spans)
             elif str(getattr(obj, "doc_type", "") or "") == "dd_012":
                 rows, spans = self.__clamp_dd012_body(rows, spans)
+            elif base_doc_type(getattr(obj, "doc_type", "") or "").startswith("dd_005"):
+                rows, spans = self.__clamp_dd005_body(rows, spans)
             r_n = len(rows)
             c_n = max((len(r) for r in rows), default=0)
 
@@ -2892,7 +3115,7 @@ class Server(object):
                 """各表自带的 -01/-02/-03 保留，产品代号和版本跟当前文件。"""
                 cell_no = str(cell_no or "").strip()
                 doc_no = str(doc_no or "").strip()
-                pat = re.compile(r"^(TX-TF-.+-DD-\d+)(-\d+)?(-A\d+)$", re.I)
+                pat = re.compile(r"^(TX-TF-.+?-DD-\d+)(-\d+)?(-A\d+)$", re.I)
                 m = pat.match(cell_no)
                 d = pat.match(doc_no)
                 if not m or not d:
@@ -3146,9 +3369,9 @@ class Server(object):
             groups = ENV_CHECK_GROUPS.get((doc_t, kind), ENV_CHECK_GROUPS[("dd_016", "dev")])
             ncols = len(leaves)
             if doc_t == "dd_017":
-                title_txt = "标注共用-%s检查表（%s）" % ("服务器" if kind == "server" else "标注机", code)
+                title_txt = ("标注共用-服务器检查表（%s）" if kind == "server" else "标注机检查表（%s）") % code
             else:
-                title_txt = "开发共用-%s检查表（%s）" % ("服务器" if kind == "server" else "开发机", code)
+                title_txt = ("开发共用-服务器检查表（%s）" if kind == "server" else "开发机检查表（%s）") % code
             tb = document.add_table(rows=0, cols=ncols)
             tb.style = "Table Grid"
             tb.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -3187,6 +3410,7 @@ class Server(object):
                         set_cell(cells[idx], row[j + 1] if j + 1 < len(row) else "", align=WD_ALIGN_PARAGRAPH.CENTER)
                     elif t == "checker":
                         set_cell(cells[idx], row[j + 2] if j + 2 < len(row) else "", align=WD_ALIGN_PARAGRAPH.CENTER)
+            self.__fit_check_table(tb, leaves)
             document.add_paragraph()
 
         def add_grid(grid):
@@ -3213,13 +3437,18 @@ class Server(object):
                 for r, src in enumerate(padded):
                     fit_sign_row(table.rows[r], src)
             else:
+                asset = self.__is_asset_grid(grid)
                 for r_idx, row in enumerate(grid):
                     cells = table.add_row().cells
                     for c_idx in range(cols):
-                        set_cell(cells[c_idx], row[c_idx] if c_idx < len(row) else "", bold=(r_idx == 0))
+                        align = WD_ALIGN_PARAGRAPH.LEFT
+                        if asset and (r_idx == 0 or c_idx != 1):
+                            align = WD_ALIGN_PARAGRAPH.CENTER
+                        set_cell(cells[c_idx], row[c_idx] if c_idx < len(row) else "", bold=(r_idx == 0), align=align)
                         fit_sign_row(table.rows[r_idx], row)
-                if self.__is_asset_grid(grid):
+                if asset:
                     self.__merge_asset_name_version(table, grid)
+                    self.__fit_asset_table(table)
             document.add_paragraph()
 
         def fit_sign_row(row, src):
@@ -3297,8 +3526,16 @@ class Server(object):
         def render_body_section(node, level, number=""):
             name = self.__strip_num(node.get("title"))
             heading = f"{number} {name}".strip() if number else name
+            tables_all = list(node.get("tables") or [])
+            lead_tables = []
+            body_tables = tables_all
+            if env_doc:
+                lead_tables = [tb for tb in tables_all if self.__is_asset_grid(tb)]
+                body_tables = [tb for tb in tables_all if not self.__is_asset_grid(tb)]
+            for tb in lead_tables:
+                add_grid(tb)
             add_body_heading(heading, level=max(1, min(level, 9)))
-            blocks = split_body_blocks(node.get("body"), node.get("tables"), node.get("images"))
+            blocks = split_body_blocks(node.get("body"), body_tables, node.get("images"))
             if blocks:
                 for b in blocks:
                     if b.get("type") == "text":
@@ -3316,7 +3553,7 @@ class Server(object):
             else:
                 if (node.get("body") or "").strip():
                     add_text(node.get("body"))
-                for table in (node.get("tables") or []):
+                for table in body_tables:
                     add_grid(table)
             idx = 0
             for child in (node.get("children") or []):
@@ -3354,6 +3591,26 @@ class Server(object):
             docx_util.insert_toc_field(document)
 
             document.add_page_break()
+        if env_doc:
+            hoisted = []
+
+            def pull_assets(ns):
+                for n in ns or []:
+                    if not isinstance(n, dict):
+                        continue
+                    kept = []
+                    for tb in n.get("tables") or []:
+                        if self.__is_asset_grid(tb):
+                            hoisted.append(tb)
+                        else:
+                            kept.append(tb)
+                    n["tables"] = kept
+                    pull_assets(n.get("children") or [])
+
+            pull_assets(body)
+            for tb in hoisted:
+                add_grid(tb)
+            self.__stamp_env_page(document)
         idx = 0
         for node in body:
             name = self.__strip_num(node.get("title"))

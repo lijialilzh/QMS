@@ -82,6 +82,7 @@ const SERVER_ANNO: Group[] = [
     { label: "出现的问题及处理方式", leaves: [] },
     { label: "检查人", leaves: [] },
 ];
+/** 标注机检查表，对齐原「标注共用-标注机检查表」：软件环境是操作系统和浏览器。 */
 const DEV_ANNO: Group[] = [
     { label: "日期", leaves: [] },
     { label: "硬件环境", leaves: ["CPU", "GPU", "内存", "网卡"] },
@@ -97,6 +98,7 @@ const DEV_ANNO: Group[] = [
 export const envCheckGroups = (docType: string, kind: EnvCheckKind): Group[] => {
     if (docType === "md_020") return kind === "server" ? SERVER_TEST : DEV_TEST;
     if (docType === "dd_017") return kind === "server" ? SERVER_ANNO : DEV_ANNO;
+    if (docType === "dd_016") return kind === "server" ? SERVER_DEV : DEV_DEV;
     if (docType === "md_019" && kind !== "server") return MD019_DEV;
     return kind === "server" ? SERVER_DEV : DEV_DEV;
 };
@@ -105,13 +107,14 @@ export const envCheckKind = (usage: string): EnvCheckKind =>
     String(usage || "").includes("共用") ? "server" : "dev";
 
 export const envCheckTitle = (docType: string, kind: EnvCheckKind, code: string): string => {
+    const shared = kind === "server";
     if (docType === "md_020") {
-        return `测试共用-${kind === "server" ? "服务器" : "测试机"}检查表（${code}）`;
+        return shared ? `测试共用-服务器检查表（${code}）` : `测试机检查表（${code}）`;
     }
     if (docType === "dd_017") {
-        return `标注共用-${kind === "server" ? "服务器" : "标注机"}检查表（${code}）`;
+        return shared ? `标注共用-服务器检查表（${code}）` : `标注机检查表（${code}）`;
     }
-    return `开发共用-${kind === "server" ? "服务器" : "开发机"}检查表（${code}）`;
+    return shared ? `开发共用-服务器检查表（${code}）` : `开发机检查表（${code}）`;
 };
 
 export const envCheckLeafCols = (docType: string, kind: EnvCheckKind): LeafCol[] => {

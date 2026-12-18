@@ -754,6 +754,12 @@ def _keywords_hit_text(text, name_keywords):
         if name == "风险管理计划" and "网络安全风险管理计划" in value:
             if "风险管理计划" not in value.replace("网络安全风险管理计划", ""):
                 continue
+        if name == "数据标注需求" and "数据标注需求反馈" in value:
+            if "数据标注需求" not in value.replace("数据标注需求反馈", ""):
+                continue
+        if name == "标注记录" and "试标注记录" in value:
+            if "标注记录" not in value.replace("试标注记录", ""):
+                continue
         return True
     return False
 

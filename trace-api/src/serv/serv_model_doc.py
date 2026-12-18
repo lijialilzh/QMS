@@ -350,14 +350,35 @@ def _sibling_dhf_file_no(prod_id, keywords):
     return ""
 
 
+_MODULE_FILE_TOKEN = {
+    "md_008": "MD-008",
+    "md_009": "MD-009",
+    "md_010": "MD-010",
+    "md_011": "MD-011",
+    "md_012": "MD-012",
+    "md_013": "MD-013",
+    "md_015": "MD-015",
+}
+
+
 def resolve_model_file_no(prod_id, file_no="", version="", doc_type=""):
-    """模型文件编号。已填写的只同步版本段。按模块建的、空编号按模块名匹配 DHF。"""
-    if module_doc_parts(doc_type) and not str(file_no or "").strip():
-        keywords = _module_dhf_keywords(doc_type)
-        base = _dhf_code_for_keywords(prod_id, keywords) or _sibling_dhf_file_no(prod_id, keywords)
-        if not base:
-            return None
-        return serv_review_util.resolve_doc_file_no(prod_id, base, version, doc_type)
+    """模型文件编号。按模块建的按章节模块顺序从 01 排。手填的非 TX-TF 编号只同步版本段。"""
+    stored = str(file_no or "").strip()
+    parts = module_doc_parts(doc_type)
+    if parts:
+        if stored and not stored.upper().startswith("TX-TF-"):
+            return serv_review_util.resolve_doc_file_no(prod_id, stored, version, doc_type)
+        from .serv_data_doc import _module_seq
+        seq = _module_seq(prod_id, parts[2])
+        token = _MODULE_FILE_TOKEN.get(parts[1])
+        product = db.session.get(Product, prod_id) if prod_id else None
+        code = (getattr(product, "product_code", None) or "").strip()
+        if token and seq >= 1 and code:
+            base = f"TX-TF-{code}-{token}-{seq:02d}-A0"
+            return serv_review_util.resolve_doc_file_no(prod_id, base, version, doc_type)
+        if stored:
+            return serv_review_util.resolve_doc_file_no(prod_id, stored, version, doc_type)
+        return None
     return serv_review_util.resolve_doc_file_no(prod_id, file_no, version, doc_type)
 
 
@@ -420,6 +441,7 @@ def ensure_module_docs(prod_id, chapter_id):
             continue
         doc_type = f"{pick_module_base(group, name)}_m{chapter_id}"
         row = ModelDoc(product_id=prod_id, doc_type=doc_type, version="A0", change_log="按算法模块自动建档")
+        row.file_no = resolve_model_file_no(prod_id, "", "A0", doc_type) or None
         row.content = Server().new_module_content(doc_type, prod_id)
         db.session.add(row)
         made += 1
@@ -981,7 +1003,11 @@ class Server(object):
             obj.product_version = product.full_version
             obj.product_full_version = product.full_version
             obj.product_type_code = product.type_code
-            if not (obj.file_no or "").strip():
+            if module_doc_parts(row.doc_type):
+                resolved = resolve_model_file_no(product.id, obj.file_no, obj.version, row.doc_type)
+                if resolved:
+                    obj.file_no = resolved
+            elif not (obj.file_no or "").strip():
                 resolved = resolve_model_file_no(product.id, obj.file_no, obj.version, key)
                 if resolved:
                     obj.file_no = resolved
@@ -6647,9 +6673,9 @@ class Server(object):
             groups = ENV_CHECK_GROUPS.get((doc_t, kind), ENV_CHECK_GROUPS[("md_019", "dev")])
             ncols = len(leaves)
             if doc_t == "md_020":
-                title_txt = "测试共用-%s检查表（%s）" % ("服务器" if kind == "server" else "测试机", code)
+                title_txt = ("测试共用-服务器检查表（%s）" if kind == "server" else "测试机检查表（%s）") % code
             else:
-                title_txt = "开发共用-%s检查表（%s）" % ("服务器" if kind == "server" else "开发机", code)
+                title_txt = ("开发共用-服务器检查表（%s）" if kind == "server" else "开发机检查表（%s）") % code
             tb = document.add_table(rows=0, cols=ncols)
             tb.style = "Table Grid"
             tb.alignment = WD_TABLE_ALIGNMENT.CENTER

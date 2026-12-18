@@ -1,6 +1,6 @@
 import { Button, Checkbox, DatePicker, Input, Select, Space, Spin, Upload, message } from "antd";
 import { DeleteOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { useNavigate, useParams, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -11,6 +11,10 @@ import * as ApiProduct from "@/api/ApiProduct";
 import * as ApiTimeline from "@/api/ApiProjectTimeline";
 import * as ApiMember from "@/api/ApiProjectMember";
 import * as ApiHospital from "@/api/ApiProdHospital";
+import * as ApiProdDhf from "@/api/ApiProdDhf";
+import * as ApiChapter from "@/api/ApiProdAlgoChapter";
+import * as ApiAlgo from "@/api/ApiProdAlgoModule";
+import { mergeRows } from "../syscfg/ProdAlgoChapterDetail";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
 import { getDataDocMeta, DATA_STATS_IMPORT_TYPES, getDataDocListType, isModuleRecordType, isExamModuleType, moduleRecordGroup } from "./DataDocTypes";
 import { ANN_PID_TYPES, annotTableSig, applyPidsToSections, attachCaseRows, autoStatsExtra, buildAnnotMeta, buildStatsGrid, caseRowsFromContent, pidsFromCache, pidsFromRows, readLastStats, readStatsCache, STATS_TITLES, StatsKind } from "../data_stats/dataStatsLocal";
@@ -33,6 +37,52 @@ const tdBase: CSSProperties = { border: "1px solid #d9d9d9", padding: "6px 10px"
 const tdHead: CSSProperties = { ...tdBase, background: "#fafafa", color: "#555", fontWeight: 600 };
 const tdValue: CSSProperties = { ...tdBase, color: "#333", whiteSpace: "pre-wrap" };
 const tdOp: CSSProperties = { ...tdBase, width: 100, padding: "4px 6px", whiteSpace: "nowrap" };
+
+/** 格子按全文撑高，不在格内出滚动条。 */
+const FitCell = ({ value, disabled, align, onChange }: {
+    value: string;
+    disabled?: boolean;
+    align: CSSProperties["textAlign"];
+    onChange: (v: string) => void;
+}) => {
+    const ref = useRef<HTMLTextAreaElement>(null);
+    const fit = () => {
+        const el = ref.current;
+        if (!el) return;
+        el.style.height = "0px";
+        el.style.height = `${el.scrollHeight}px`;
+    };
+    useEffect(() => { fit(); }, [value]);
+    return (
+        <textarea
+            ref={ref}
+            value={value}
+            disabled={disabled}
+            rows={1}
+            onChange={(e) => onChange(e.target.value)}
+            style={{
+                display: "block",
+                boxSizing: "border-box",
+                width: "100%",
+                margin: 0,
+                padding: 0,
+                border: "none",
+                outline: "none",
+                resize: "none",
+                overflow: "hidden",
+                background: "transparent",
+                color: "#333",
+                font: "inherit",
+                fontSize: 13,
+                lineHeight: 1.4,
+                textAlign: align,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                fieldSizing: "content",
+            }}
+        />
+    );
+};
 
 let _seq = 0;
 const genKey = () => `n${Date.now().toString(36)}_${(_seq++).toString(36)}`;
@@ -95,6 +145,43 @@ const countPidRows = (tb: any[][], headerIdx: number, cols: number) => {
 };
 
 const looksLikeFileNo = (s: string) => /TX-|DD-|MD-/.test(String(s || ""));
+
+const DD010_TABLE_TITLES = ["原始数据库上传记录", "基础数据库上传记录", "标注数据库上传记录"];
+
+/** 三张上传表各取本产品 DHF 里的同名编号。没有清单时按产品代码写成 -01/-02/-03。 */
+const applyDd010TableFileNos = (nodes: any[], byTitle: Record<string, string>) => {
+    const txt = (s: any) => String(s ?? "").trim();
+    const fixTable = (tb: any[]) => {
+        if (!Array.isArray(tb) || !tb.length) return tb;
+        const cols = tb.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
+        const title = tb.map((row) => (Array.isArray(row) ? txt(row[0]) : "")).find((a) => DD010_TABLE_TITLES.indexOf(a) >= 0) || "";
+        const code = title ? byTitle[title] : "";
+        if (!code) return tb;
+        const fileIdx = tb.findIndex((row) => Array.isArray(row) && onlyFirstRow(row, cols) && looksLikeFileNo(txt(row[0])));
+        if (fileIdx < 0) {
+            const titleIdx = tb.findIndex((row) => Array.isArray(row) && txt(row[0]) === title);
+            const row = new Array(cols).fill("");
+            row[0] = code;
+            const at = titleIdx >= 0 ? titleIdx + 1 : 0;
+            return [...tb.slice(0, at), row, ...tb.slice(at)];
+        }
+        return tb.map((row, i) => {
+            if (i !== fileIdx) return row;
+            const next = [...row];
+            next[0] = code;
+            return next;
+        });
+    };
+    const fix = (n: any): any => {
+        if (!n || isMetaSection(n)) return { ...n, children: (n.children || []).map(fix) };
+        return {
+            ...n,
+            tables: (n.tables || []).map((tb: any[]) => (Array.isArray(tb) ? fixTable(tb) : tb)),
+            children: (n.children || []).map(fix),
+        };
+    };
+    return (nodes || []).map(fix);
+};
 
 const onlyFirstRow = (row: any[], cols: number) => {
     if (!String(row?.[0] ?? "").trim()) return false;
@@ -852,6 +939,31 @@ const hospitalNoFromTxid = (txid: any): string => {
     return m ? m[1] : txt;
 };
 
+/** 病例按医院汇总。编号在合规医院名单里时用名单上的医院名称。 */
+const groupUploadCases = (
+    rows: any[],
+    byNo: Map<string, { org_name: string; hospital_no: string }>,
+): { org: string; recv: string; qty: string; no: string }[] => {
+    const grouped: Record<string, { org: string; no: string; qty: number }> = {};
+    (rows || []).forEach((r) => {
+        const h = String((r && (r["医院"] || r.hospital)) || "").trim();
+        const no = hospitalNoFromTxid(r && r.TXID);
+        const listed = byNo.get(String(no || "").trim().toUpperCase());
+        const org = (listed && listed.org_name) || h || no;
+        const num = (listed && listed.hospital_no) || no || "";
+        const key = (num || org).toUpperCase();
+        if (!key) return;
+        if (!grouped[key]) grouped[key] = { org, no: num, qty: 0 };
+        grouped[key].qty += 1;
+    });
+    return Object.keys(grouped).map((key) => ({
+        org: grouped[key].org,
+        recv: "",
+        qty: String(grouped[key].qty),
+        no: grouped[key].no,
+    }));
+};
+
 const countCasesByHospitalNo = (rows: any[]): Record<string, number> => {
     const map: Record<string, number> = {};
     (rows || []).forEach((r) => {
@@ -1500,7 +1612,7 @@ const mergeDd010ProductName = (tb: any[][], spans: ReturnType<typeof computeReco
     let next = spans;
     tb.forEach((row, r) => {
         if (!onlyFirstRow(row, cols)) return;
-        if (!/数据库上传记录/.test(txt(row[0]))) return;
+        if (!/数据库上传记录/.test(txt(row[0])) && !looksLikeFileNo(txt(row[0]))) return;
         next = spanRowCols(next || blankRecordSpans(tb), r, 0, cols - 1);
     });
     const head = tb[firstBody] || [];
@@ -1613,10 +1725,15 @@ const applyDd010FromReturn = (
     extra: {
         rawDates?: string[]; baseDates?: string[]; annDates?: string[]; cleaners?: string[];
         only?: "raw" | "ann"; module?: string; annByModule?: Record<string, string>;
+        annDetail?: Record<string, { qty: string; split: "" | "train" | "tune" | "test"; date: string }>;
         baseByNo?: Record<string, number>; baseByName?: Record<string, number>;
+        baseSrc?: { org: string; recv: string; qty: string; no: string }[];
+        rawSrc?: { org: string; recv: string; qty: string; no: string }[];
+        chapterNames?: string[];
     } = {},
 ) => {
     const annByModule = extra.annByModule || {};
+    const annDetail = extra.annDetail || {};
     const annModules = Object.keys(annByModule);
     const rawDates = extra.rawDates || [];
     const baseDates = extra.baseDates || [];
@@ -1655,6 +1772,7 @@ const applyDd010FromReturn = (
                 iQty = cells.findIndex((c) => /上传数据量/.test(c));
                 iDate = cells.indexOf("上传日期");
                 iPerson = cells.indexOf("上传人员");
+                iPath = cells.indexOf("存储路径");
             }
         });
         if (headerIdx < 0) return tb;
@@ -1666,9 +1784,9 @@ const applyDd010FromReturn = (
             : kind.includes("基础")
                 ? baseDates
                 : rawDates;
-        const putDatePerson = (row: any[], i: number, fallbackDate = "") => {
+        const putDatePerson = (row: any[], i: number, fallbackDate = "", skipDate = false) => {
             const d = dates.length ? dates[i % dates.length] : fallbackDate;
-            if (iDate >= 0 && d) {
+            if (!skipDate && iDate >= 0 && d) {
                 while (row.length <= iDate) row.push("");
                 row[iDate] = d;
             }
@@ -1701,17 +1819,77 @@ const applyDd010FromReturn = (
             const kept = tb.slice(headerIdx + 1, footerStart).filter((row) => Array.isArray(row) && txt(row[iSet])).map((row, i) => {
                 const next = [...row];
                 if (iProj >= 0 && productName && txt(next[iProj]) === productName) next[iProj] = "肺栓塞";
-                // 标注库按模块统计时：数据集名含某模块的行写该模块序列数，对不上模块的行数量不改；按模块写入时只改该模块的行。
-                const hit = annModules.length ? matchDd010Module(txt(row[iSet]), annModules) : "";
+                // 数据集名或存储路径含模块名的行都写入该模块病例数，日期用病例最早检查日期。训练、调优、测试各行一起写。
+                const setName = txt(row[iSet]);
+                const setPath = iPath >= 0 ? txt(row[iPath]) : "";
+                const hit = annModules.length
+                    ? (matchDd010Module(setName, annModules) || matchDd010Module(setPath, annModules))
+                    : "";
                 if (extra.module && hit !== extra.module) return next;
+                const detail = hit ? annDetail[hit] : undefined;
+                if (detail) {
+                    if (iQty >= 0) {
+                        while (next.length <= iQty) next.push("");
+                        next[iQty] = detail.qty;
+                    }
+                    if (detail.date && iDate >= 0) {
+                        while (next.length <= iDate) next.push("");
+                        next[iDate] = detail.date;
+                    }
+                    putDatePerson(next, i, "", !!detail.date);
+                    return next;
+                }
                 const qty = annModules.length ? (hit ? annByModule[hit] : "") : annQty;
                 if (qty && iQty >= 0) {
                     while (next.length <= iQty) next.push("");
                     next[iQty] = qty;
                 }
-                putDatePerson(next, i);
+                if (!annModules.length || hit) putDatePerson(next, i);
                 return next;
             });
+            const chapterNames = extra.chapterNames || [];
+            const rowModule = (row: any[]) => {
+                const setName = txt(row[iSet]);
+                const setPath = iPath >= 0 ? txt(row[iPath]) : "";
+                if (!chapterNames.length) return "";
+                return matchDd010Module(setName, chapterNames) || matchDd010Module(setPath, chapterNames);
+            };
+            const present = new Set<string>();
+            kept.forEach((row) => {
+                const hit = rowModule(row);
+                if (hit) present.add(hit);
+            });
+            const missing = chapterNames.filter((m) => !present.has(m) && (!extra.module || extra.module === m));
+            const insertAt = (() => {
+                const i = kept.findIndex((row) => !rowModule(row));
+                return i < 0 ? kept.length : i;
+            })();
+            const tpl = kept.find((row) => rowModule(row) && (iPath < 0 || txt(row[iPath]))) || kept[0];
+            const projVal = (tpl && iProj >= 0 && txt(tpl[iProj])) || "肺栓塞";
+            const modulePath = (path: string, module: string, folder: string) => {
+                const parts = String(path || "").split("/");
+                if (parts.length < 2) return path;
+                parts[parts.length - 2] = module;
+                parts[parts.length - 1] = folder;
+                return parts.join("/");
+            };
+            const added = missing.flatMap((module) => {
+                const detail = annDetail[module];
+                return ([["训练集", "train"], ["调优集", "validation"], ["测试集", "test"]] as const).map(([label, folder], i) => {
+                    const next = tpl ? [...tpl] : new Array(cols).fill("");
+                    while (next.length < cols) next.push("");
+                    if (iProj >= 0) next[iProj] = projVal;
+                    if (iSet >= 0) next[iSet] = `${module}${label}`;
+                    if (iQty >= 0) next[iQty] = detail ? detail.qty : "";
+                    if (iDate >= 0) next[iDate] = detail && detail.date ? detail.date : "";
+                    if (iPath >= 0) next[iPath] = modulePath(txt(tpl && tpl[iPath]), module, folder);
+                    putDatePerson(next, kept.length + i, "", true);
+                    return next;
+                });
+            });
+            if (added.length) {
+                kept.splice(insertAt, 0, ...added);
+            }
             const bannerName = productName
                 || txt((tb.slice(headerIdx + 1, footerStart).find((row) => isBanner(row)) || [])[iProj >= 0 ? iProj : 0]);
             if (!bannerName) return [...tb.slice(0, headerIdx + 1), ...kept, ...tb.slice(footerStart)];
@@ -1721,7 +1899,12 @@ const applyDd010FromReturn = (
         const bannerName = productName
             || txt((tb.slice(headerIdx + 1, footerStart).find((row) => isBanner(row)) || [])[iProj >= 0 ? iProj : 0]);
         const withHospitals = (hospitals: any[]) => withBanner(hospitals, bannerName);
-        if (!src.length) {
+        const rowSrc = seg === "base" && (extra.baseSrc || []).length
+            ? (extra.baseSrc || [])
+            : seg === "raw" && !src.length && (extra.rawSrc || []).length
+                ? (extra.rawSrc || [])
+                : src;
+        if (!rowSrc.length) {
             const hospitals = oldData.map((row, i) => {
                 const next = [...row];
                 if (iProj >= 0 && productName && txt(next[iProj]) === productName) next[iProj] = "肺栓塞";
@@ -1731,7 +1914,7 @@ const applyDd010FromReturn = (
             if (!bannerName) return [...tb.slice(0, headerIdx + 1), ...hospitals, ...tb.slice(footerStart)];
             return withHospitals(hospitals);
         }
-        const unused = src.slice();
+        const unused = rowSrc.slice();
         const pick = (name: string, no: string) => {
             const n = norm(name);
             const k = String(no || "").trim().toUpperCase();
@@ -1803,6 +1986,44 @@ const matchDd010Module = (text: string, modules: string[]): string => {
     return best;
 };
 
+const pathSplit = (source: string): "" | "train" | "tune" | "test" => {
+    const seg = String(source || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+    const s = seg.trim().toLowerCase();
+    if (s === "train" || s === "训练" || s === "训练集") return "train";
+    if (s === "val" || s === "validation" || s === "tune" || s === "调优" || s === "调优集") return "tune";
+    if (s === "test" || s === "测试" || s === "测试集") return "test";
+    return "";
+};
+
+type AnnDetail = { qty: string; split: "" | "train" | "tune" | "test"; date: string };
+
+const dotDay = (raw: any): string => {
+    const t = String(raw ?? "").trim();
+    const m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/) || t.match(/^(\d{4})\.(\d{1,2})\.(\d{1,2})/);
+    if (!m) return "";
+    return `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}`;
+};
+
+/** 标注统计表里按模块存的病例：数量，上传日期是写入当天。 */
+const parseDd015ModuleDetail = (content: any, savedDay = ""): Record<string, AnnDetail> => {
+    const out: Record<string, AnnDetail> = {};
+    walkDocSections((content && content.sections) || [], (n) => {
+        const saved = n && n.case_modules;
+        if (!saved || typeof saved !== "object") return;
+        Object.keys(saved).forEach((m) => {
+            const pack = saved[m] || {};
+            const rows = pack.rows;
+            if (!Array.isArray(rows)) return;
+            out[m] = {
+                qty: String(rows.length),
+                split: pathSplit(String(pack.source || "")),
+                date: dotDay(pack.uploadedAt || pack.uploaded_at) || savedDay,
+            };
+        });
+    });
+    return out;
+};
+
 /** 标注统计表里按模块存的病例数（`case_modules`，数据统计写入）。 */
 const parseDd015ModuleQty = (content: any): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -1856,7 +2077,7 @@ const srcFromCases = (cases: { qty: Record<string, number>; order: string[] } | 
 
 /** opts.only：只改原始段或标注段，其它段原样；opts.module：标注段只改数据集名含该模块的行。 */
 export const fillDd010FromReturn = (
-    productId: number, secs: any[], caseRows?: any[], opts: { only?: "raw" | "ann"; module?: string } = {},
+    productId: number, secs: any[], caseRows?: any[], opts: { only?: "raw" | "ann"; module?: string; version?: string } = {},
 ): Promise<any[]> => {
     if (!productId) return Promise.resolve(secs);
     const hasRows = !!(caseRows && caseRows.length);
@@ -1865,14 +2086,29 @@ export const fillDd010FromReturn = (
         latestDataDoc(productId, "dd_002"),
         hasRows ? Promise.resolve(null) : latestDataDoc(productId, "dd_015_03"),
         latestDataDoc(productId, "dd_015_02"),
+        hasRows && opts.only === "raw" ? Promise.resolve(null) : latestDataDoc(productId, "dd_015_01"),
         ApiProduct.get_product({ id: productId }).catch(() => null),
         ApiTimeline.list_timeline({ prod_id: productId }).catch(() => null),
         ApiMember.list_project_member({ prod_id: productId, page_index: 0, page_size: 1000 }).catch(() => null),
         ApiHospital.list_prod_hospital({ prod_id: productId, page_index: 0, page_size: 5000 }).catch(() => null),
         casesP,
-    ]).then(([doc, dd01503, dd01502, pr, tl, mb, hp, cases]: any[]) => {
+        ApiChapter.list_prod_algo_chapter({ prod_id: productId, page_index: 0, page_size: 1000 }).catch(() => null),
+        ApiAlgo.list_prod_algo_module({ prod_id: productId, page_index: 0, page_size: 1000 }).catch(() => null),
+        ApiProdDhf.list_prod_dhf({ prod_id: productId, page_index: 0, page_size: 10000 }).catch(() => null),
+    ]).then(([doc, dd01503, dd01502, dd01501, pr, tl, mb, hp, cases, chRes, moRes, dhfRes]: any[]) => {
         let src = srcFromCases(cases, hp);
         if (!src.length) src = parseDd002ReturnRows((doc && doc.content && doc.content.sections) || []);
+        const hospitalByNo = new Map<string, { org_name: string; hospital_no: string }>();
+        const hpRows = hp && hp.code === ApiHospital.C_OK ? ((hp.data && hp.data.rows) || []) : [];
+        hpRows.forEach((r: any) => {
+            const key = String(r.hospital_no || "").trim().toUpperCase();
+            if (key && !hospitalByNo.has(key)) {
+                hospitalByNo.set(key, {
+                    org_name: String(r.org_name || "").trim(),
+                    hospital_no: String(r.hospital_no || "").trim(),
+                });
+            }
+        });
         const productName = pr && pr.code === ApiProduct.C_OK ? String((pr.data || {}).name || "").trim() : "";
         const cached = readStatsCache(productId, "ann");
         const annQty = hasRows
@@ -1887,9 +2123,13 @@ export const fillDd010FromReturn = (
         const baseByName: Record<string, number> = {};
         baseRows.forEach((r: any) => {
             const h = String((r && (r["医院"] || r.hospital)) || "").trim();
-            if (!h) return;
-            baseByName[h] = (baseByName[h] || 0) + 1;
+            if (h) baseByName[h] = (baseByName[h] || 0) + 1;
         });
+        const baseSrc = groupUploadCases(baseRows, hospitalByNo);
+        const rawCaseRows = hasRows && opts.only === "raw"
+            ? (caseRows || [])
+            : ((caseRowsFromContent(dd01501 && dd01501.content) || {}).rows || []);
+        const rawSrc = groupUploadCases(rawCaseRows, hospitalByNo);
         const extra = {
             rawDates: datesFromTimeline(tlRows, "原始数据库上传记录"),
             baseDates: datesFromTimeline(tlRows, "基础数据库上传记录"),
@@ -1898,12 +2138,36 @@ export const fillDd010FromReturn = (
             only: opts.only,
             module: opts.module || "",
             annByModule: hasRows ? {} : parseDd015ModuleQty(dd01503 && dd01503.content),
+            annDetail: hasRows ? {} : parseDd015ModuleDetail(dd01503 && dd01503.content, dotDay(dd01503 && dd01503.update_time)),
             baseByNo,
             baseByName,
+            baseSrc,
+            rawSrc,
+            chapterNames: (() => {
+                const chapters = chRes && chRes.code === Api.C_OK ? ((chRes.data && chRes.data.rows) || []) : [];
+                const navs = moRes && moRes.code === Api.C_OK ? ((moRes.data && moRes.data.rows) || []) : [];
+                const names: string[] = [];
+                mergeRows(chapters, navs).forEach((r: any) => {
+                    const name = String(r.name || "").trim();
+                    if (name && !names.includes(name)) names.push(name);
+                });
+                return names;
+            })(),
         };
-        if (!src.length && !productName && !annQty && !extra.rawDates.length && !extra.baseDates.length
-            && !extra.annDates.length && !extra.cleaners.length) return secs;
-        return applyDd010FromReturn(secs, src, productName, annQty, extra);
+        const dhfRows = dhfRes && dhfRes.code === Api.C_OK ? ((dhfRes.data && dhfRes.data.rows) || []) : [];
+        const prodCode = pr && pr.code === ApiProduct.C_OK ? String((pr.data || {}).product_code || "").trim() : "";
+        const byTitle: Record<string, string> = {};
+        DD010_TABLE_TITLES.forEach((title) => {
+            const exact = dhfRows.find((r: any) => String(r.name || "").trim() === title && String(r.code || "").trim());
+            const seq = title.startsWith("原始") ? "01" : title.startsWith("基础") ? "02" : "03";
+            const built = prodCode ? `TX-TF-${prodCode}-DD-010-${seq}-A0` : "";
+            const code = exact ? String(exact.code).trim() : built;
+            if (code) byTitle[title] = syncFileNoVersion(code, opts.version || "") || code;
+        });
+        const stamped = applyDd010TableFileNos(secs, byTitle);
+        if (!src.length && !rawSrc.length && !baseSrc.length && !productName && !annQty && !extra.rawDates.length && !extra.baseDates.length
+            && !extra.annDates.length && !extra.cleaners.length && !Object.keys(byTitle).length) return secs;
+        return applyDd010FromReturn(stamped, src, productName, annQty, extra);
     }).catch(() => {
         if (!hasRows) return secs;
         const cases = packDd002Cases(caseRows || []);
@@ -1941,8 +2205,8 @@ const applyDd012Project = (
             const row = [...tb[idx]];
             while (row.length < cols) row.push("");
             const cur = txt(row[1]);
-            if (productName && cur === productName) row[1] = "肺栓塞";
-            else if (!cur) row[1] = "肺栓塞";
+            // 已经改过并保存的内容保留，包括改成产品名称；只有空着才写成肺栓塞。
+            if (!cur) row[1] = "肺栓塞";
             const before = tb.slice(0, idx).filter((r) => !(Array.isArray(r) && onlyFirstRow(r, cols) && txt(r[0]) === productName));
             const banner = productName ? [(() => { const n = new Array(cols).fill(""); n[0] = productName; return n; })()] : [];
             nextTb = [...before, ...banner, row, ...tb.slice(idx + 1)];
@@ -2142,25 +2406,9 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
     const kind = DD015_KIND[docType];
     if (!kind || !productId) return Promise.resolve(secs);
     const local = caseRowsFromContent({ sections: secs }) || readStatsCache(productId, kind);
-    const siblingTypes = kind === "base"
-        ? ["dd_015_01", "dd_015_03", "dd_015_02"]
-        : kind === "raw"
-            ? ["dd_015_01", "dd_015_02", "dd_015_03"]
-            : ["dd_015_03", "dd_015_01", "dd_015_02"];
     const pickCached = (): Promise<any> => {
         if (local && local.rows && local.rows.length) return Promise.resolve(local);
-        const next = (i: number): Promise<any> => {
-            if (i >= siblingTypes.length) {
-                const cache = readStatsCache(productId, "raw") || readStatsCache(productId, "base") || readStatsCache(productId, "ann");
-                return Promise.resolve(cache && cache.rows && cache.rows.length ? cache : null);
-            }
-            return latestDataDoc(productId, siblingTypes[i]).then((doc: any) => {
-                const hit = caseRowsFromContent(doc && doc.content);
-                if (hit && hit.rows && hit.rows.length) return hit;
-                return next(i + 1);
-            });
-        };
-        return next(0);
+        return Promise.resolve(null);
     };
     return Promise.all([
         pickCached(),
@@ -2176,6 +2424,7 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
             disease: cached?.disease,
         });
         const savedHead = { person: "", dataType: "", disease: "", date: "" };
+        let sawPerson = false;
         const takeHead = (nodes: any[]) => {
             (nodes || []).forEach((n) => {
                 (n.tables || []).forEach((tb: any[]) => {
@@ -2185,6 +2434,7 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
                             const i = row.findIndex((c) => String(c ?? "").trim() === lab);
                             return i >= 0 ? String(row[i + 1] ?? "").trim() : "";
                         };
+                        if (row.some((c) => String(c ?? "").trim() === "统计人")) sawPerson = true;
                         savedHead.person = savedHead.person || at("统计人");
                         savedHead.dataType = savedHead.dataType || at("数据类型");
                         savedHead.disease = savedHead.disease || at("疾病构成");
@@ -2196,10 +2446,11 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
         };
         takeHead(secs || []);
         const no = fileNoFromSections(secs, fileNo);
+        const headPerson = sawPerson ? savedHead.person : (savedHead.person || auto.person);
         if (rows.length) {
             const grid = buildStatsGrid(STATS_TITLES[kind], rows, {
                 ...auto,
-                person: savedHead.person || auto.person,
+                person: headPerson,
                 dataType: savedHead.dataType || auto.dataType,
                 disease: savedHead.disease || auto.disease,
                 date: savedHead.date || auto.date,
@@ -2209,9 +2460,9 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
                 if (isMetaSection(n)) return { ...n, children: (n.children || []).map(fix) };
                 return attachCaseRows({ ...n, tables: [grid] }, {
                     rows,
-                    person: auto.person || "",
-                    dataType: auto.dataType || "",
-                    disease: auto.disease || "",
+                    person: headPerson,
+                    dataType: savedHead.dataType || auto.dataType || "",
+                    disease: savedHead.disease || auto.disease || "",
                     source: cached?.source || "",
                 });
             };
@@ -2224,7 +2475,7 @@ const fillDd015Stats = (productId: number, docType: string, secs: any[], fileNo 
                 if (!Array.isArray(row)) return row;
                 const next = [...row];
                 const iPerson = next.findIndex((c) => txt(c) === "统计人");
-                if (iPerson >= 0 && auto.person && !txt(next[iPerson + 1])) {
+                if (iPerson >= 0 && auto.person && !sawPerson && !txt(next[iPerson + 1])) {
                     while (next.length <= iPerson + 1) next.push("");
                     next[iPerson + 1] = auto.person;
                 }
@@ -2589,8 +2840,12 @@ const uniqNames = (...lists: string[][]) => {
 const namesByRole = (members: any[], role: string) => {
     const seen: Record<string, true> = {};
     const names: string[] = [];
+    const key = (s: string) => String(s || "").replace(/\s+/g, "").replace(/[＋﹢]/g, "+");
+    const want = key(role);
     (members || []).forEach((m: any) => {
-        if (String(m.role || "").trim() !== role) return;
+        const got = key(m.role);
+        const cleaner = want === "脱敏+清洗人员" && got.includes("脱敏") && got.includes("清洗");
+        if (got !== want && !cleaner) return;
         const name = String(m.name || "").trim();
         if (!name || seen[name]) return;
         seen[name] = true;
@@ -2923,6 +3178,14 @@ export default () => {
     const readonly = location.pathname.includes("/view/");
     const meta = getDataDocMeta(type);
 
+    const sectionsRef = useRef<any[]>([]);
+    const writeChain = useRef<Promise<any>>(Promise.resolve());
+    const queueWrite = (body: { id: any; content: any; product_id: any; version: any }) => {
+        const run = () => Api.update_data_doc(body);
+        const next = writeChain.current.then(run, run);
+        writeChain.current = next.then(() => undefined, () => undefined);
+        return next;
+    };
     const [data, dispatch] = useData({
         loading: false,
         saving: false,
@@ -2981,7 +3244,8 @@ export default () => {
             const sections = dropProductInfo(ensureKeys((doc.content && doc.content.sections) || []));
             autofill(doc.product_id, sections).then((secs) => {
                 const fileNo = String(doc.file_no || "").trim();
-                const withNo = fileNo ? (secs || []).map(function fix(n: any): any {
+                const openingType = String(type || doc.doc_type || "");
+                const withNo = fileNo && openingType !== "dd_010" ? (secs || []).map(function fix(n: any): any {
                     return {
                         ...n,
                         tables: (n.tables || []).map((tb: any[]) => {
@@ -3072,7 +3336,7 @@ export default () => {
                     return;
                 }
                 if (docType === "dd_010") {
-                    fillDd010FromReturn(doc.product_id || 0, withNo).then((filled) => {
+                    fillDd010FromReturn(doc.product_id || 0, withNo, undefined, { version: doc.version }).then((filled) => {
                         if (JSON.stringify(stripKeys(filled)) === JSON.stringify(stripKeys(withNo))) {
                             dispatch({ loading: false, doc, sections: withNo });
                             return;
@@ -3095,14 +3359,15 @@ export default () => {
                             dispatch({ loading: false, doc, sections: withNo });
                             return;
                         }
+                        sectionsRef.current = filled;
                         dispatch({ loading: false, doc, sections: filled });
-                        Api.update_data_doc({
+                        queueWrite({
                             id: doc.id,
                             content: { sections: stripKeys(filled) },
                             product_id: doc.product_id,
                             version: doc.version,
                         }).then((up: any) => {
-                            if (up.code !== Api.C_OK) message.error(up.msg || "写入查重表失败");
+                            if (up && up.code !== Api.C_OK) message.error(up.msg || "写入查重表失败");
                         });
                     }).catch(() => dispatch({ loading: false, doc, sections: withNo }));
                     return;
@@ -3290,7 +3555,10 @@ export default () => {
         });
     }, []);
 
-    const setSections = (sections: any[]) => dispatch({ sections });
+    const setSections = (sections: any[]) => {
+        sectionsRef.current = sections;
+        dispatch({ sections });
+    };
     const patchNode = (key: string, patch: any) =>
         setSections(mapNode(data.sections, key, (n: any) => ({ ...n, ...patch })));
 
@@ -3348,7 +3616,8 @@ export default () => {
         });
     };
     const setCell = (key: string, ti: number, r: number, ci: number, val: string, colSpan = 1, rowSpan = 1) => {
-        setSections(markTypeManual(applyCell(data.sections, key, ti, r, ci, val, colSpan, rowSpan), key, ti, r));
+        const base = sectionsRef.current.length ? sectionsRef.current : data.sections;
+        setSections(markTypeManual(applyCell(base, key, ti, r, ci, val, colSpan, rowSpan), key, ti, r));
     };
 
     const setCellAndSave = (key: string, ti: number, r: number, ci: number, val: string, colSpan = 1, rowSpan = 1) => {
@@ -3397,7 +3666,6 @@ export default () => {
                 const label = String(src[0] ?? "").trim();
                 let at = afterR + 1;
                 if (label === "考核结果") at = (examHead >= 0 ? examHead : examStart) + 1;
-                if (label === "总体评价" && examFoot >= 0) at = examFoot;
                 const next = [...tb];
                 next.splice(at, 0, blankPerson);
                 return next;
@@ -3437,8 +3705,9 @@ export default () => {
 
     const doSave = () => {
         if (!id) return;
+        const sections = sectionsRef.current.length ? sectionsRef.current : data.sections;
         dispatch({ saving: true });
-        Api.update_data_doc({ id, content: { sections: stripKeys(data.sections) }, product_id: data.doc.product_id, version: data.doc.version }).then((res: any) => {
+        queueWrite({ id, content: { sections: stripKeys(sections) }, product_id: data.doc.product_id, version: data.doc.version }).then((res: any) => {
             dispatch({ saving: false });
             if (res.code === Api.C_OK) message.success(ts("save_success"));
             else message.error(res.msg);
@@ -3541,7 +3810,11 @@ export default () => {
         }
         else if (nameBlockRows.size) {
             emptyMergeRows = new Set<number>();
-            tb.forEach((_: any, r: number) => { if (!nameBlockRows.has(r)) emptyMergeRows!.add(r); });
+            tb.forEach((row: any[], r: number) => {
+                const cells = (row || []).map((c: any) => String(c ?? "").replace(/\s+/g, ""));
+                if (cells.includes("培训日期") || cells.includes("讲解人员")) return;
+                if (!nameBlockRows.has(r)) emptyMergeRows!.add(r);
+            });
         }
         const baseSpans = noCellMerge ? null : computeRecordSpans(tb, emptyMergeRows);
         let spans = mergeDd003ProductName(tb, mergeNameLabelCol(tb, baseSpans, nameBlockRows), firstBody);
@@ -3550,6 +3823,14 @@ export default () => {
         if (/^dd_013_0[1-4]$/.test(docType)) spans = splitExamPersonRows(tb, spans);
         if (docType === "dd_010") spans = mergeDd010ProductName(tb, spans, firstBody);
         if (docType === "dd_012") spans = mergeDd012Project(tb, spans);
+        if (/^dd_005/.test(docType) && spans) {
+            tb.forEach((row: any[], r: number) => {
+                const a = String(row?.[0] ?? "").replace(/\s+/g, "");
+                const textRow = /^(培训内容概述|培训内容详情|培训考核方式|培训结果)$/.test(a)
+                    || (!a && String(row?.[1] ?? "").trim() && !nameBlockRows.has(r));
+                if (textRow) spanRowCols(spans, r, 1, cols - 1);
+            });
+        }
         const headerRow = firstBody >= 0 ? (tb[firstBody] || []) : [];
         const dd003UnitI = docType === "dd_003" && firstBody >= 0
             ? headerRow.findIndex((c: any) => /采集单位/.test(String(c ?? "").trim()))
@@ -3587,9 +3868,10 @@ export default () => {
                         {tb.map((row: any[], r: number) => {
                             const banner = onlyFirstRow(row, cols);
                             const bannerText = String(row[0] ?? "").trim();
-                            if (banner && (looksLikeFileNo(bannerText) || bannerText === meta.title
+                            if (banner && looksLikeFileNo(bannerText) && !isUpload) return null;
+                            if (banner && (bannerText === meta.title
                                 || bannerText === recordDocTitle(String(type || ""), data.sections))) return null;
-                            if (banner && r <= 1 && !(isUpload && /数据库上传记录/.test(bannerText))) return null;
+                            if (banner && r <= 1 && !looksLikeFileNo(bannerText) && !(isUpload && /数据库上传记录/.test(bannerText))) return null;
                             const emptyRow = rowAllEmpty(row, cols);
                             if (emptyRow) return null;
                             const allSkip = Array.from({ length: cols }, (_, ci) => !!spans?.[r]?.[ci]?.skip).every(Boolean);
@@ -3632,24 +3914,26 @@ export default () => {
                                         || colLabel === "检查人"
                                         || /^测试医生/.test(colLabel)
                                     );
-                                    const personPick = !isHeadRow && !sign && !isDailyFootRow(row) && (
+                                    const statsPerson = /^dd_015_0[123]$/.test(docType) && prevLabel === "统计人";
+                                    const personPick = statsPerson || (!isHeadRow && !sign && !isDailyFootRow(row) && (
                                         (/^dd_005_/.test(docType) && /^(讲解人员|记录人)$/.test(prevLabel))
                                         || rotatePerson
-                                    );
+                                    ));
                                     const datePick = isDailyEval && !isHeadRow && !sign && !isDailyFootRow(row) && colLabel === "日期";
                                     const testers = uniqNames(data.reviewers || [], data.arbitrators || []);
-                                    const roleNames = /^测试医生/.test(colLabel) ? testers
+                                    const roleNames = statsPerson || colLabel === "脱敏检查、清洗人员" || colLabel === "上传人员" || colLabel === "检查人"
+                                        ? (data.cleaners || [])
+                                        : /^测试医生/.test(colLabel) ? testers
                                         : colLabel === "审核医生" ? (data.reviewers || [])
                                         : colLabel === "仲裁医生" ? (data.arbitrators || [])
                                         : colLabel === "数据采集负责人" ? (data.collectors || [])
-                                        : (colLabel === "脱敏检查、清洗人员" || colLabel === "上传人员" || colLabel === "检查人")
-                                            ? (data.cleaners || [])
                                             : (data.annotators || []);
                                     const pickNames = uniqNames(
                                         roleNames,
                                         tb.map((row: any[], ri: number) => (ri <= firstBody ? "" : String(row?.[ci] ?? "").replace(/\u200b/g, "").trim())),
                                     );
-                                    const pickPh = /^测试医生/.test(colLabel) ? "选择测试医生"
+                                    const pickPh = statsPerson ? "选择统计人"
+                                        : /^测试医生/.test(colLabel) ? "选择测试医生"
                                         : colLabel === "审核医生" ? "选择审核医生"
                                         : colLabel === "仲裁医生" ? "选择仲裁医生"
                                         : colLabel === "数据采集负责人" ? "选择采集负责人"
@@ -3665,6 +3949,7 @@ export default () => {
                                         ...(leftText ? { paddingLeft: 12 } : {}),
                                         ...(isUpload ? { minWidth: uploadColMin(colLabel), ...(isPath ? { wordBreak: "break-all" } : {}) } : {}),
                                         ...(datePick ? { minWidth: 148, whiteSpace: "nowrap", padding: "4px 6px" } : {}),
+                                        ...(ci === 0 && /^dd_005/.test(docType) ? { minWidth: 132 } : {}),
                                     };
                                     return (
                                         <td
@@ -3728,14 +4013,11 @@ export default () => {
                                                     ))}
                                                 </div>
                                             ) : (
-                                                <Input.TextArea
-                                                    variant="borderless"
-                                                    autoSize={{ minRows: 1 }}
+                                                <FitCell
                                                     value={String(cell ?? "").replace(/\u200b/g, "")}
                                                     disabled={readonly}
-                                                    style={{ padding: 0, textAlign: align, fontSize: 13, lineHeight: 1.4, width: "100%", minWidth: 0, overflow: "hidden" }}
-                                                    onChange={(e) => {
-                                                        const v = e.target.value;
+                                                    align={align}
+                                                    onChange={(v) => {
                                                         const keep = v === "" && String(cell ?? "").includes("\u200b") ? "\u200b" : v;
                                                         setCell(n._key, ti, r, ci, keep, cs, rs);
                                                     }}
