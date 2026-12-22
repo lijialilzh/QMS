@@ -231,9 +231,14 @@ function stripTopHeading(title?: string) {
         .replace(/\s+/g, "");
 }
 
+function canonicalOtherReqModule(module?: string) {
+    const name = String(module || "").replace(/\s+/g, "");
+    return name === "图像预测" ? "图像处理" : name;
+}
+
 function ownsRenamedTemplate(row: { module?: string; code?: string }, role: string) {
     const preset = OTHER_REQ_PRESET_MODULE[role] || "";
-    const module = String(row?.module || "").replace(/\s+/g, "");
+    const module = canonicalOtherReqModule(row?.module);
     if (!preset || !module || module === preset) return false;
     if (module.startsWith(preset)) return true;
     const matched = String(row?.code || "").toUpperCase().replace(/\s+/g, "").match(/300-(\d+)$/);
@@ -284,7 +289,8 @@ function otherReqDesignRole(row?: { design_role?: string; module?: string }) {
         图像显示: "function",
         外部连接: "external",
     };
-    const byModuleHit = byModule[String(row?.module || "").trim()];
+    const moduleName = String(row?.module || "").trim();
+    const byModuleHit = byModule[moduleName === "图像预测" ? "图像处理" : moduleName];
     if (byModuleHit) return byModuleHit;
     const tail = String(row?.code || row?.srs_code || "").toUpperCase().match(/300-(\d+)$/);
     if (!tail) return "";

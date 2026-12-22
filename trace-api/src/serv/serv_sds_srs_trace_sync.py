@@ -21,7 +21,7 @@ from ..obj.vobj_sds_trace import SdsTraceObj
 from ..obj import Resp
 from ..utils.sql_ctx import db
 from ..utils.i18n import ts
-from .serv_sds_trace import Server as ServSdsTrace, NAME_DICT, FIXED_RCN300_TRACES, fixed_rcn300_sds_codes, fixed_rcn300_trace_for_code, filter_fixed_trace_to_living, design_codes_are_manual, align_rcn300_tail_locations, rcn300_tail_name_key, live_rcn300_tail_chapters, OTHER_REQ_DESIGN_ROLES, normalize_other_req_design_role, other_req_design_role_is_explicit, other_req_role_is_changed, other_req_role_display_name, is_sds_excluded_module, is_sds_list_only_module
+from .serv_sds_trace import Server as ServSdsTrace, NAME_DICT, FIXED_RCN300_TRACES, fixed_rcn300_sds_codes, fixed_rcn300_trace_for_code, filter_fixed_trace_to_living, design_codes_are_manual, align_rcn300_tail_locations, rcn300_tail_name_key, live_rcn300_tail_chapters, OTHER_REQ_DESIGN_ROLES, normalize_other_req_design_role, other_req_design_role_is_explicit, other_req_role_is_changed, other_req_role_display_name, canonical_other_req_module, is_sds_excluded_module, is_sds_list_only_module
 
 
 _EMPTY_DESIGN_TEMPLATE_RE = re.compile(
@@ -59,7 +59,7 @@ def owns_renamed_template(module: str, code: str, role: str) -> bool:
     """预置模块改了名、或编号仍占着该模版末段时，这一行仍对应原来的英文模版章。"""
     spec = OTHER_REQ_DESIGN_ROLES.get(role or "") or {}
     preset = str(spec.get("preset_module") or "")
-    name = str(module or "").strip()
+    name = canonical_other_req_module(module)
     if not preset or not name or name == preset:
         return False
     if name.startswith(preset):
@@ -431,7 +431,10 @@ class SdsSrsTraceSyncMixin:
                 continue
             matched = grouped.get(role) or []
             aliases = set()
-            for name in (spec["english"], spec["preset_module"]):
+            alias_names = [spec["english"], spec["preset_module"]]
+            if spec["preset_module"] == "图像处理":
+                alias_names.append("图像预测")
+            for name in alias_names:
                 normalized = self._normalize_sds_node_title(name)
                 if normalized:
                     aliases.add(normalized)
@@ -460,9 +463,12 @@ class SdsSrsTraceSyncMixin:
             if not matched:
                 continue
             matched.sort(key=lambda req: self._sds_code_sort_key(getattr(req, "code", "") or ""))
+            preset_name_list = [spec["english"], spec["preset_module"]]
+            if spec["preset_module"] == "图像处理":
+                preset_name_list.append("图像预测")
             preset_names = {
                 self._normalize_sds_node_title(name)
-                for name in (spec["english"], spec["preset_module"])
+                for name in preset_name_list
                 if self._normalize_sds_node_title(name)
             }
 
@@ -826,6 +832,8 @@ class SdsSrsTraceSyncMixin:
                 continue
             spec = OTHER_REQ_DESIGN_ROLES.get(role) or {}
             if self._top_level_named(roots, spec.get("english") or "") or self._top_level_named(roots, spec.get("preset_module") or ""):
+                continue
+            if spec.get("preset_module") == "图像处理" and self._top_level_named(roots, "图像预测"):
                 continue
             display = other_req_role_display_name(getattr(req, "module", ""), role) or str(getattr(req, "module", "") or "").strip()
             fill_role = role if role in self._DESIGN_TEMPLATE_ROLES else ""

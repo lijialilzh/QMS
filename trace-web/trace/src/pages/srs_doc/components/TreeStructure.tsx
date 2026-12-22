@@ -1684,14 +1684,14 @@ export function displayedOtherReqLocation(nodes: TreeNode[], module?: string): s
 
 function isFixedPresetModuleName(name?: string): boolean {
     const text = String(name || "").replace(/\s+/g, "");
-    return text === "图像接收" || text === "图像存储" || text === "图像处理" || text === "图像显示";
+    return text === "图像接收" || text === "图像存储" || text === "图像处理" || text === "图像预测" || text === "图像显示";
 }
 
 function presetEnglishDesignRole(module?: string): string {
     const name = String(module || "").replace(/\s+/g, "");
     if (name === "图像接收") return "DataProcessing";
     if (name === "图像存储") return "RePACS";
-    if (name === "图像处理") return "DLServer";
+    if (name === "图像处理" || name === "图像预测") return "DLServer";
     if (name === "图像显示") return "NeoViewer";
     return "";
 }
@@ -2062,7 +2062,7 @@ function followOtherReqModuleList(nodes: TreeNode[], otherRows: any[] = []): { n
         if (keyOwner && isFixedPresetModuleName(ownerName) && name !== ownerName && !isFixedPresetModuleName(name)) return true;
         const managed = key.startsWith("other_req_")
             || /RCN300-/i.test(code)
-            || ["基本要求", "性能要求", "数据库要求", "算法和数据要求", "算法与数据要求", "文档需求", "外部连接", "外部链接", "图像接收", "图像存储", "图像处理", "图像显示", "RePACS", "NeoViewer", "DataProcessing", "DLServer"].includes(name);
+            || ["基本要求", "性能要求", "数据库要求", "算法和数据要求", "算法与数据要求", "文档需求", "外部连接", "外部链接", "图像接收", "图像存储", "图像处理", "图像预测", "图像显示", "RePACS", "NeoViewer", "DataProcessing", "DLServer"].includes(name);
         if (!managed) return true;
         changed = true;
         return false;
@@ -2589,7 +2589,7 @@ export function syncOtherReqCodesToChaptersFromRows(
         if (code && syncLocation) byLocation.set(syncLocation, code);
     });
     const presetOtherReqNames = new Set(
-        ["数据库要求", "性能要求", "基本要求", "图像接收", "图像存储", "图像处理", "图像显示", "文档需求", "法规符合需求", "外部连接"]
+        ["数据库要求", "性能要求", "基本要求", "图像接收", "图像存储", "图像处理", "图像预测", "图像显示", "文档需求", "法规符合需求", "外部连接"]
             .map((name) => name.replace(/\s+/g, "")),
     );
     const isUnclaimedOtherReqChapter = (node: TreeNode, headingNo: string) => {

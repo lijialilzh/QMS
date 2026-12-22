@@ -136,6 +136,15 @@ _OTHER_REQ_ROLE_LABELS = {
 _OTHER_REQ_ROLE_BY_MODULE = {
     spec["preset_module"]: key for key, spec in OTHER_REQ_DESIGN_ROLES.items()
 }
+# 图像预测与图像处理是同一种处理，详细设计按图像处理对应 DLServer。
+_OTHER_REQ_MODULE_ALIASES = {
+    "图像预测": "图像处理",
+}
+
+
+def canonical_other_req_module(module: str) -> str:
+    name = str(module or "").strip()
+    return _OTHER_REQ_MODULE_ALIASES.get(name, name)
 
 
 def other_req_design_role_is_explicit(value: str) -> bool:
@@ -145,8 +154,8 @@ def other_req_design_role_is_explicit(value: str) -> bool:
 
 def normalize_other_req_design_role(value: str, module: str = "", code: str = "") -> str:
     """其他需求设计类型。没填开关时，编号末段仍是 004、005、006、007、010 就按末段认原来的模版章。"""
-    module_name = str(module or "").strip()
-    # 改回这四个预置模块名时，固定用原来的英文模版，不看下拉里选过的类型。
+    module_name = canonical_other_req_module(module)
+    # 改回这四个预置模块名时，固定用原来的英文模版，不看下拉里选过的类型。图像预测按图像处理。
     if module_name in ("图像接收", "图像存储", "图像处理", "图像显示"):
         by_preset = _OTHER_REQ_ROLE_BY_MODULE.get(module_name)
         if by_preset:
@@ -154,7 +163,7 @@ def normalize_other_req_design_role(value: str, module: str = "", code: str = ""
     label = re.sub(r"\s+", "", str(value or ""))
     if label in _OTHER_REQ_ROLE_LABELS:
         return _OTHER_REQ_ROLE_LABELS[label]
-    by_module = _OTHER_REQ_ROLE_BY_MODULE.get(str(module or "").strip())
+    by_module = _OTHER_REQ_ROLE_BY_MODULE.get(module_name)
     if by_module:
         return by_module
     module_text = re.sub(r"\s+", "", str(module or ""))
@@ -178,7 +187,7 @@ def other_req_role_is_changed(code: str, module: str, role: str) -> bool:
     spec = OTHER_REQ_DESIGN_ROLES.get(role or "")
     if not spec:
         return False
-    if str(module or "").strip() != spec["preset_module"]:
+    if canonical_other_req_module(module) != spec["preset_module"]:
         return True
     matched = re.search(r"300-(\d+)$", re.sub(r"\s+", "", str(code or "")).upper())
     if not matched:
@@ -188,7 +197,7 @@ def other_req_role_is_changed(code: str, module: str, role: str) -> bool:
 
 def other_req_role_display_name(module: str, role: str) -> str:
     spec = OTHER_REQ_DESIGN_ROLES.get(role or "") or {}
-    if str(module or "").strip() == spec.get("preset_module"):
+    if canonical_other_req_module(module) == spec.get("preset_module"):
         return spec.get("english") or str(module or "").strip()
     return str(module or "").strip() or spec.get("english") or ""
 
@@ -2297,7 +2306,7 @@ class Server(object):
                         if spec["tail"] == tail:
                             preset_module = spec["preset_module"]
                             break
-                if preset_module and current_module and current_module != preset_module:
+                if preset_module and current_module and canonical_other_req_module(current_module) != preset_module:
                     tree = doc_trees.get(row_sdsdoc.id) if row_sdsdoc else None
                     obj.sds_code = (row_req.code or "").replace("SRS", "SDS").strip()
                     obj.chapter = current_module

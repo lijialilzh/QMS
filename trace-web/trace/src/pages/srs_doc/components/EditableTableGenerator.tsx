@@ -43,6 +43,7 @@ const PRESET_ENGLISH_DESIGN_ROLE: Record<string, string> = {
   "图像接收": "DataProcessing",
   "图像存储": "RePACS",
   "图像处理": "DLServer",
+  "图像预测": "DLServer",
   "图像显示": "NeoViewer",
 };
 const AUTO_ENGLISH_DESIGN_ROLES = new Set(Object.values(PRESET_ENGLISH_DESIGN_ROLE));
