@@ -1,6 +1,7 @@
 import logging
 import io
 import os
+import re
 from sqlalchemy import select, delete, func, or_
 from sqlalchemy.sql import desc
 from openpyxl import load_workbook
@@ -36,6 +37,42 @@ class Server(object):
         if isinstance(raw, str) and raw.startswith("="):
             return raw
         return value
+
+    @staticmethod
+    def __norm_header(value):
+        if value is None:
+            return ""
+        text = str(value).strip().replace("（", "(").replace("）", ")")
+        return re.sub(r"\s+", " ", text).lower()
+
+    def __cst_import_columns(self, ws):
+        import_keys = ["code", "category", "module", "connection", "description", "harm"]
+        max_col = max(ws.max_column or 1, len(import_keys))
+        aliases = {
+            "code": {"威胁编号", "threat id", "threat no"},
+            "category": {"分类", "category"},
+            "module": {"模块对象", "module", "module object"},
+            "connection": {"通信方式", "communication", "connection", "communication mode"},
+            "description": {"威胁描述", "threat description", "description"},
+            "harm": {"可能后果", "possible consequence", "possible consequences", "harm", "consequence"},
+        }
+        colmap = {}
+        for col in range(1, max_col + 1):
+            header = self.__norm_header(ws.cell(row=1, column=col).value)
+            if header in {"创建时间", "create time", "created time"}:
+                continue
+            for key, names in aliases.items():
+                if header in names and key not in colmap:
+                    colmap[key] = col
+                    break
+        if "code" not in colmap:
+            return {key: idx + 1 for idx, key in enumerate(import_keys)}
+        return colmap
+
+    def __import_cell(self, ws, ws_raw, row_idx, col_idx):
+        if not col_idx:
+            return None
+        return self.__read_cell_value(ws.cell(row=row_idx, column=col_idx), ws_raw)
 
     @staticmethod
     def __replace_cst_rcms(cst_id, rcm_ids):
@@ -90,21 +127,23 @@ class Server(object):
             wb_raw = load_workbook(io.BytesIO(bys), data_only=False)
             ws = wb[wb.sheetnames[0]]
             ws_raw = wb_raw[wb_raw.sheetnames[0]]
+            import_keys = ["code", "category", "module", "connection", "description", "harm"]
+            colmap = self.__cst_import_columns(ws)
             affected = 0
-            for row in ws.iter_rows(min_row=2):
-                vals = [self.__read_cell_value(cell, ws_raw) for cell in row[:len(self.export_columns)]]
-                if not vals or all((v is None or str(v).strip() == "") for v in vals):
+            for row_idx in range(2, (ws.max_row or 1) + 1):
+                vals = {key: self.__import_cell(ws, ws_raw, row_idx, colmap.get(key)) for key in import_keys}
+                if all((v is None or str(v).strip() == "") for v in vals.values()):
                     continue
-                code = self.__to_str(vals[0])
+                code = self.__to_str(vals.get("code"))
                 if not code:
                     continue
                 data = dict(
                     code=code,
-                    category=self.__to_str(vals[1]),
-                    module=self.__to_str(vals[2]),
-                    connection=self.__to_str(vals[3]),
-                    description=self.__to_str(vals[4]),
-                    harm=self.__to_str(vals[5]),
+                    category=self.__to_str(vals.get("category")),
+                    module=self.__to_str(vals.get("module")),
+                    connection=self.__to_str(vals.get("connection")),
+                    description=self.__to_str(vals.get("description")),
+                    harm=self.__to_str(vals.get("harm")),
                 )
                 existed = db.session.execute(select(Cst).where(Cst.code == code)).scalars().first()
                 if existed:

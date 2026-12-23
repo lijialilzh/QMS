@@ -14,4 +14,4 @@ class Cst(Model):
     module = Column(String(256), comment="模块")
     connection = Column(String(256), comment="通信方式")
     description = Column(String(256), comment="描述")
-    harm = Column(String(256), comment="危害后果")
+    harm = Column(String(1024), comment="危害后果")

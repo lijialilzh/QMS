@@ -42,6 +42,11 @@ def create_tables():
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS test_case ADD COLUMN IF NOT EXISTS sheet_name VARCHAR(128)"))
                 # SDS 追溯：设计编号手改标记。手改后刷新/打开/导出都保留，只有「获取SRS追溯」才清掉重取。
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS sds_trace ADD COLUMN IF NOT EXISTS design_manual BOOLEAN DEFAULT FALSE"))
+                # HAZ/RCM/CST 英文内容超过原 256 上限，危险情况、RCM 描述、威胁后果加长到 1024。
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS haz ALTER COLUMN situation TYPE VARCHAR(1024)"))
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS prod_haz ALTER COLUMN situation TYPE VARCHAR(1024)"))
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS rcm ALTER COLUMN description TYPE VARCHAR(1024)"))
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS cst ALTER COLUMN harm TYPE VARCHAR(1024)"))
                 sql_ctx.db.session.commit()
             Base.metadata.create_all(bind=engine)
 

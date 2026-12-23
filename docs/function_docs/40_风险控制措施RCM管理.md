@@ -38,7 +38,7 @@ RCM 基础数据库（风险控制措施），被 HAZ（以编号串引用）、
 
 ## 5. 数据库表
 
-`rcm`：code(唯一), description, proof, note。
+`rcm`：code(唯一), description(≤1024), proof, note。
 
 ---
 
@@ -46,7 +46,7 @@ RCM 基础数据库（风险控制措施），被 HAZ（以编号串引用）、
 
 1. `code` 唯一；重复返回 `msg_obj_exist`。
 2. 删除 RCM 同时删除所有 `prod_rcm` 关联（逻辑级联）。
-3. 导入：首 sheet，第 2 行起；存在则更新否则插入。
+3. 导入：首 sheet，第 2 行起；按第 1 行表头认列，中文或英文均可。`RCMID` / `RCM ID`，`RCM描述` / `RCM Description`，`手册中的体现` / `Reflected in the Manual`，`备注` / `Remarks`。认不到编号表头时，仍按模板列顺序读取。存在则更新否则插入。
 
 ---
 

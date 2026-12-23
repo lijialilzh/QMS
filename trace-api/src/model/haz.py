@@ -12,7 +12,7 @@ class Haz(Model):
     code = Column(String(64), nullable=False, unique=True, comment="编号")
     source = Column(String(256), comment="来源")
     event = Column(String(256), comment="事件")
-    situation = Column(String(256), comment="情况")
+    situation = Column(String(1024), comment="情况")
     damage = Column(String(256), comment="伤害")
 
     init_rate = Column(SmallInteger, comment="初始风险概率")

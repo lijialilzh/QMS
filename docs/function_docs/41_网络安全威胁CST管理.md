@@ -36,7 +36,7 @@ CST 基础数据库（网络安全相关原因/条件，IEC 62443 风格分类�
 
 ## 5. 数据库表
 
-`cst`：code(唯一), category, module, connection, description, harm。
+`cst`：code(唯一), category, module, connection, description, harm(≤1024)。
 
 `cst_rcm`（CST↔RCM 多对多关联表）：cst_id, rcm_id，`(cst_id, rcm_id)` 唯一。删除 CST 级联清理。
 
@@ -45,6 +45,7 @@ CST 基础数据库（网络安全相关原因/条件，IEC 62443 风格分类�
 ## 6. 关键业务逻辑与规则
 
 - `code` 唯一。
+- 导入从第 2 行起，按第 1 行表头认列，中文或英文均可。威胁编号 / Threat ID，分类，模块对象，通信方式，威胁描述，可能后果。`创建时间` 不写入。认不到威胁编号表头时，仍按模板前 6 列读取。
 - 与 HAZ 无主数据层关联（区别于危害分析）；与 RCM 通过 `cst_rcm` 多对多关联，在 CST 总表用多选维护，列表/详情返回 `rcms`(含 code/description) 与 `rcm_ids`。
 - 删除 CST 级联删 prod_cst、cst_rcm。
 - CST↔RCM 关联仅为 CST 总表新增能力，不改动 RCM、HAZ 模块既有逻辑。

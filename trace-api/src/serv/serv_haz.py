@@ -118,6 +118,74 @@ class Server(object):
             return raw
         return value
 
+    @staticmethod
+    def __norm_header(value):
+        if value is None:
+            return ""
+        text = str(value).strip().replace("（", "(").replace("）", ")")
+        return re.sub(r"\s+", " ", text).lower()
+
+    @staticmethod
+    def __row_headers(ws, row_idx, max_col):
+        values = [ws.cell(row=row_idx, column=col).value for col in range(1, max_col + 1)]
+        for merged in ws.merged_cells.ranges:
+            if merged.min_row <= row_idx <= merged.max_row:
+                merged_value = ws.cell(row=merged.min_row, column=merged.min_col).value
+                for col in range(merged.min_col, merged.max_col + 1):
+                    if 1 <= col <= max_col:
+                        values[col - 1] = merged_value
+        return values
+
+    def __haz_import_columns(self, ws):
+        max_col = max(ws.max_column or 1, len(export_columns))
+        row1 = self.__row_headers(ws, 1, max_col)
+        row2 = self.__row_headers(ws, 2, max_col)
+        aliases = {
+            "code": {"危害编号", "hazard id", "haz id", "hazard no", "haz no"},
+            "source": {"危险(源)", "危险源", "hazard", "hazard source", "hazardous source"},
+            "event": {"事件序列", "sequence of events", "event sequence"},
+            "situation": {"危险情况", "hazardous situation"},
+            "damage": {"伤害", "harm"},
+            "deal": {"风险控制措施", "risk control measures", "risk control measure"},
+            "rcms": {"rcm id", "rcmid"},
+            "evidence": {"证据/风险验证", "证据", "evidence", "verification", "risk verification"},
+            "benefit_flag": {"收益是否大于风险", "benefit outweighs risk", "benefit-risk"},
+            "category": {"分类", "category"},
+        }
+        colmap = {}
+        for idx in range(max_col):
+            h1 = self.__norm_header(row1[idx])
+            h2 = self.__norm_header(row2[idx])
+            parent = h1
+            child = h2 or h1
+            field = None
+            for key, names in aliases.items():
+                if h1 in names or h2 in names:
+                    field = key
+                    break
+            if field is None:
+                initial = ("初始" in parent) or ("initial" in parent) or child.startswith("初始") or child.startswith("initial ")
+                residual = ("剩余" in parent) or ("residual" in parent) or child.startswith("剩余") or child.startswith("residual ")
+                rate_names = {"概率", "probability", "rate", "初始概率", "initial probability", "initial rate", "剩余概率", "residual probability", "residual rate"}
+                degree_names = {"危害程度", "severity", "degree", "初始危害程度", "initial severity", "initial degree", "剩余危害程度", "residual severity", "residual degree"}
+                level_names = {"风险水平", "risk level", "level", "初始风险水平", "initial risk level", "剩余风险水平", "residual risk level"}
+                if child in rate_names:
+                    field = "cur_rate" if residual or (not initial and "init_rate" in colmap) else "init_rate"
+                elif child in degree_names:
+                    field = "cur_degree" if residual or (not initial and "init_degree" in colmap) else "init_degree"
+                elif child in level_names:
+                    field = "cur_level" if residual or (not initial and "init_level" in colmap) else "init_level"
+            if field and field not in colmap:
+                colmap[field] = idx + 1
+        if "code" not in colmap:
+            return {key: idx + 1 for idx, key in enumerate(export_columns)}
+        return colmap
+
+    def __import_cell(self, ws, ws_raw, row_idx, col_idx):
+        if not col_idx:
+            return None
+        return self.__read_cell_value(ws.cell(row=row_idx, column=col_idx), ws_raw)
+
     async def add_haz(self, form: HazForm):
         try:
             sql = select(func.count(Haz.id)).where(Haz.code == form.code)
@@ -146,33 +214,34 @@ class Server(object):
                 (r.code or "").upper(): (r.description or "")
                 for r in db.session.execute(select(Rcm)).scalars().all()
             }
+            colmap = self.__haz_import_columns(ws)
             affected = 0
-            for row in ws.iter_rows(min_row=3):
-                vals = [self.__read_cell_value(cell, ws_raw) for cell in row[:len(export_columns)]]
-                if not vals or all((v is None or str(v).strip() == "") for v in vals):
+            for row_idx in range(3, (ws.max_row or 2) + 1):
+                vals = {key: self.__import_cell(ws, ws_raw, row_idx, colmap.get(key)) for key in export_columns}
+                if all((v is None or str(v).strip() == "") for v in vals.values()):
                     continue
-                code = self.__to_str(vals[0])
+                code = self.__to_str(vals.get("code"))
                 if not code:
                     continue
                 data = dict(
                     code=code,
-                    source=self.__to_str(vals[1]),
-                    event=self.__to_str(vals[2]),
-                    situation=self.__to_str(vals[3]),
-                    damage=self.__to_str(vals[4]),
-                    init_rate=self.__to_int(vals[5]),
-                    init_degree=self.__to_str(vals[6]),
-                    init_level=self.__to_str(vals[7]),
-                    deal=self.__to_str(vals[8]),
-                    rcms=self.__to_str(vals[9]),
-                    evidence=self.__to_str(vals[10]),
-                    cur_rate=self.__to_int(vals[11]),
-                    cur_degree=self.__to_str(vals[12]),
-                    cur_level=self.__to_str(vals[13]),
-                    benefit_flag=self.__to_flag(vals[14]),
-                    category=self.__to_str(vals[15]),
+                    source=self.__to_str(vals.get("source")),
+                    event=self.__to_str(vals.get("event")),
+                    situation=self.__to_str(vals.get("situation")),
+                    damage=self.__to_str(vals.get("damage")),
+                    init_rate=self.__to_int(vals.get("init_rate")),
+                    init_degree=self.__to_str(vals.get("init_degree")),
+                    init_level=self.__to_str(vals.get("init_level")),
+                    deal=self.__to_str(vals.get("deal")),
+                    rcms=self.__to_str(vals.get("rcms")),
+                    evidence=self.__to_str(vals.get("evidence")),
+                    cur_rate=self.__to_int(vals.get("cur_rate")),
+                    cur_degree=self.__to_str(vals.get("cur_degree")),
+                    cur_level=self.__to_str(vals.get("cur_level")),
+                    benefit_flag=self.__to_flag(vals.get("benefit_flag")),
+                    category=self.__to_str(vals.get("category")),
                 )
-                rcm_codes = self.__extract_rcm_codes(vals[9], vals[8])
+                rcm_codes = self.__extract_rcm_codes(vals.get("rcms"), vals.get("deal"))
                 if rcm_codes:
                     deal_lines = []
                     for rcm_code in rcm_codes:

@@ -183,7 +183,7 @@
 | GET | /rcm/list_rcm | rcm_view∨srs_doc_view∨haz_view∨prod_rcm_view | fuzzy(code/description/proof/note)、分页 | `Page[RcmObj]` |
 | GET | /rcm/get_rcm | rcm_view | Query id | `msg_obj_null` |
 | GET | /rcm/export_rcms | rcm_view | 同 list | xlsx 流 |
-| POST | /rcm/import_rcms | rcm_edit | File file(必填) | data.count |
+| POST | /rcm/import_rcms | rcm_edit | File file(必填)；第 2 行起读，按表头认列 | data.count |
 
 ---
 
@@ -215,7 +215,7 @@
 | GET | /haz/list_haz | haz_view∨prod_haz_view | fuzzy、分页 → `Page[HazObj]` |
 | GET | /haz/get_haz | haz_view | `msg_obj_null` |
 | GET | /haz/export_hazs | haz_view | xlsx 流 |
-| POST | /haz/import_hazs | haz_edit | 模板第 3 行起读；data.count |
+| POST | /haz/import_hazs | haz_edit | 第 3 行起读，按表头认列；data.count |
 
 ---
 
@@ -242,4 +242,4 @@
 | GET | /cst/list_cst | cst_view∨prod_cst_view | fuzzy(code/module/connection/description/harm) → `Page[CstObj]` |
 | GET | /cst/get_cst | cst_view | |
 | GET | /cst/export_csts | cst_view | xlsx 流 |
-| POST | /cst/import_csts | cst_edit | 第 2 行起读；data.count |
+| POST | /cst/import_csts | cst_edit | 第 2 行起读，按表头认列；data.count |

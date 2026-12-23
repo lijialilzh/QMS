@@ -12,7 +12,7 @@ class ProdHaz(Model):
     prod_id = Column(Integer, comment="产品ID")
     haz_id = Column(Integer, comment="危害ID")
 
-    situation = Column(String(256), comment="发生情况")
+    situation = Column(String(1024), comment="发生情况")
     damage = Column(String(256), comment="伤害")
     deal = Column(TEXT, comment="处置")
 
