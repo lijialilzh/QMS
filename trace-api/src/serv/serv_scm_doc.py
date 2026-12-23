@@ -36,6 +36,7 @@ from . import serv_review_util
 from .serv_utils import new_version, sync_file_no_version
 from .serv_utils import docx_util
 from .serv_utils.doc_blocks import emit_free_body, has_free_body_markers, write_body_image
+from .serv_utils.word_section_import import fill_sections_from_docx
 from .serv_product import product_scope_filter
 
 logger = logging.getLogger(__name__)
@@ -315,6 +316,23 @@ class Server(object):
             logger.exception("")
             db.session.rollback()
         return Resp.resp_err(msg=ts(msg_err_db))
+
+    async def import_scm_doc_word(self, product_id: int, version: str, file_no: str = "", change_log: str = "", file=None):
+        try:
+            if file is None:
+                return Resp.resp_err(msg="请选择文件")
+            filename = (file.filename or "").lower()
+            if not filename.endswith(".docx"):
+                return Resp.resp_err(msg="请上传 .docx 文件")
+            bys = await file.read()
+            content = self.__normalize_content(copy.deepcopy(DEFAULT_SCM_CONTENT))
+            serv_review_util.ensure_review(content, DOC_KEY)
+            fill_sections_from_docx(content, Document(BytesIO(bys)))
+            form = ScmDocForm(product_id=product_id, version=version, file_no=file_no, change_log=change_log, content=content)
+            return await self.add_scm_doc(form)
+        except Exception:
+            logger.exception("")
+            return Resp.resp_err(msg="Word导入失败，请检查文档格式后重试")
 
     async def duplicate_scm_doc(self, id: int, product_id: int = None):
         try:

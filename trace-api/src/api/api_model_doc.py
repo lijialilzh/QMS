@@ -5,7 +5,7 @@
 
 import io
 from typing import Any
-from fastapi import APIRouter
+from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..obj import Page, Resp
@@ -24,6 +24,22 @@ server = Server()
 @try_log(perm=Perms.model_doc_edit)
 async def add_model_doc(form: ModelDocForm):
     return await server.add_model_doc(form)
+
+
+@router.post("/import_model_doc_word", summary="导入Word并创建模型配置管理计划或报告", response_model=Resp[ModelDocForm])
+@try_log(perm=Perms.model_doc_edit)
+async def import_model_doc_word(
+    product_id: int = Form(...),
+    doc_type: str = Form(...),
+    version: str = Form(...),
+    file_no: str = Form(""),
+    change_log: str = Form(""),
+    file: UploadFile = File(...),
+):
+    return await server.import_model_doc_word(
+        product_id=product_id, doc_type=doc_type, version=version,
+        file_no=file_no, change_log=change_log, file=file,
+    )
 
 
 @router.get("/duplicate_model_doc", summary="复制模型文件", response_model=Resp[ModelDocForm])

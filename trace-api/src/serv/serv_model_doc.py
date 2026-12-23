@@ -43,6 +43,7 @@ from .serv_prod_runtime_env import DEFAULT_RUNTIME_ENV
 from .serv_utils import new_version, sync_file_no_version
 from .serv_utils import docx_util
 from .serv_utils.doc_blocks import fill_chapter_images, split_body_blocks
+from .serv_utils.word_section_import import fill_sections_from_docx
 from .model_doc_templates import DOC_META as WORD_META, DEFAULT_CONTENTS as WORD_CONTENTS, REVIEW_TABLES as WORD_REVIEW_TABLES
 from .model_doc_xlsx_templates import XLSX_META, XLSX_CONTENTS
 from .model_doc_build_templates import BUILD_DOC_TYPES, BUILD_DEFAULTS
@@ -5303,6 +5304,29 @@ class Server(object):
             logger.exception("")
             db.session.rollback()
         return Resp.resp_err(msg=ts(msg_err_db))
+
+    async def import_model_doc_word(self, product_id: int, doc_type: str, version: str, file_no: str = "", change_log: str = "", file=None):
+        try:
+            doc_type = (doc_type or "").strip()
+            if doc_type not in ("md_001", "md_021"):
+                return Resp.resp_err(msg=ts("msg_err_param"))
+            if file is None:
+                return Resp.resp_err(msg="请选择文件")
+            filename = (file.filename or "").lower()
+            if not filename.endswith(".docx"):
+                return Resp.resp_err(msg="请上传 .docx 文件")
+            bys = await file.read()
+            content = self.__normalize_content(self.__default_content(doc_type, product_id=product_id), doc_type, product_id=product_id)
+            fill_sections_from_docx(content, Document(BytesIO(bys)))
+            content = self.__normalize_content(content, doc_type, product_id=product_id)
+            form = ModelDocForm(
+                product_id=product_id, doc_type=doc_type, version=version,
+                file_no=file_no, change_log=change_log, content=content,
+            )
+            return await self.add_model_doc(form)
+        except Exception:
+            logger.exception("")
+            return Resp.resp_err(msg="Word导入失败，请检查文档格式后重试")
 
     async def duplicate_model_doc(self, id: int, product_id: int = None):
         try:

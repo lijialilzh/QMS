@@ -5,7 +5,7 @@
 
 import io
 from typing import Any
-from fastapi import APIRouter
+from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import StreamingResponse
 
 from ..obj import Page, Resp
@@ -24,6 +24,20 @@ server = Server()
 @try_log(perm=Perms.scs_doc_edit)
 async def add_scs_doc(form: ScsDocForm):
     return await server.add_scs_doc(form)
+
+
+@router.post("/import_scs_doc_word", summary="导入Word并创建软件配置状态报告", response_model=Resp[ScsDocForm])
+@try_log(perm=Perms.scs_doc_edit)
+async def import_scs_doc_word(
+    product_id: int = Form(...),
+    version: str = Form(...),
+    file_no: str = Form(""),
+    change_log: str = Form(""),
+    file: UploadFile = File(...),
+):
+    return await server.import_scs_doc_word(
+        product_id=product_id, version=version, file_no=file_no, change_log=change_log, file=file,
+    )
 
 
 @router.get("/duplicate_scs_doc", summary="复制软件配置状态报告", response_model=Resp[ScsDocForm])
