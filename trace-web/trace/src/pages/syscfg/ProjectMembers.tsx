@@ -9,6 +9,7 @@ import { canWriteProduct } from "../productWrite";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProjectMember";
 import * as ApiProduct from "@/api/ApiProduct";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import ProjectMemberDetail from "./ProjectMemberDetail";
 import "../risk_mgmt/RiskMgmtParticipants.less";
 
@@ -49,6 +50,7 @@ export default () => {
         targetRow: {} as any,
         dlgType: null as string | null,
         expandedKeys: [] as number[],
+        selectedRowKeys: [] as any[],
     });
 
     const loadCounts = () => {
@@ -127,33 +129,45 @@ export default () => {
         });
     };
 
+    const deleteProductMembers = async ({ id }: { id: number | string }) => {
+        const res: any = await Api.list_project_member({ prod_id: id, page_index: 0, page_size: 10000 });
+        if (res.code !== Api.C_OK) return res;
+        const ids = ((res && res.data && res.data.rows) || []).map((r: any) => r.id).filter(Boolean);
+        if (!ids.length) return { code: Api.C_OK };
+        return Api.delete_project_members({ id: ids.join(",") });
+    };
+
     const doDelete = () => {
         const row = data.targetRow || {};
         if (!row.id) return;
         dispatch({ loading: true });
-        Api.list_project_member({ prod_id: row.id, page_index: 0, page_size: 10000 }).then((res: any) => {
-            const ids = ((res && res.data && res.data.rows) || []).map((r: any) => r.id).filter(Boolean);
-            const finish = () => {
+        deleteProductMembers({ id: row.id }).then((del: any) => {
+            if (del.code === Api.C_OK) {
                 dispatch({ loading: false, dlgType: null, expandedKeys: (data.expandedKeys || []).filter((id: number) => id !== row.id) });
                 message.success(ts("save_success"));
                 doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
-            };
-            if (!ids.length) {
-                finish();
-                return;
+            } else {
+                dispatch({ loading: false });
+                message.error(del.msg);
             }
-            Api.delete_project_members({ id: ids.join(",") }).then((del: any) => {
-                if (del.code === Api.C_OK) finish();
-                else {
-                    dispatch({ loading: false });
-                    message.error(del.msg);
-                }
-            });
         }).catch(() => {
             dispatch({ loading: false });
             message.error("删除失败");
         });
     };
+
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: deleteProductMembers,
+        cOk: Api.C_OK,
+        getRowLabel: (row) => [row?.name, row?.full_version].filter(Boolean).join(" "),
+        onRefresh: () => {
+            dispatch({ expandedKeys: [] });
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
+        },
+    });
 
     useEffect(() => {
         doSearch({}, data.pageIndex, data.pageSize);
@@ -255,15 +269,21 @@ export default () => {
                     </Row>
                 </Form>
                 {canWrite ? (
-                <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
-                    {ts("add")}
-                </Button>
+                <Space>
+                    <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
+                        {ts("add")}
+                    </Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>
+                        {ts("batch_delete")}
+                    </Button>
+                </Space>
                 ) : null}
             </div>
             <Table
                 className="expand risk-part-list-table"
                 columns={columns}
                 rowKey={(item: any) => item.id}
+                rowSelection={canWrite ? getDocTableRowSelection(data, dispatch) : undefined}
                 dataSource={data.rows}
                 loading={data.loading}
                 pagination={{

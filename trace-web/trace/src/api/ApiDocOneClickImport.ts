@@ -17,8 +17,10 @@ export const import_files = async (params: any) => {
     const formData = new FormData();
     formData.append("product_id", String(params.product_id || ""));
     formData.append("folder_name", String(params.folder_name || ""));
+    if (params.record_id) formData.append("record_id", String(params.record_id));
     (params.files || []).forEach((file: any) => {
-        formData.append("files", file);
+        const rel = String(file?.webkitRelativePath || file?.name || "").replace(/\\/g, "/");
+        formData.append("files", file, rel || file.name);
     });
     return await httpPost("/trace-api/doc_one_click_import/import_files", formData);
 };

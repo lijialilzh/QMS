@@ -55,9 +55,15 @@ const asFile = (item: any): File | null => {
     return item;
 };
 
+const relPath = (item: any) => String(
+    item?.webkitRelativePath
+    || item?.originFileObj?.webkitRelativePath
+    || item?.relativePath
+    || "",
+).replace(/\\/g, "/");
+
 const folderOf = (item: any) => {
-    const path = String(item?.webkitRelativePath || item?.originFileObj?.webkitRelativePath || "");
-    const parts = path.split("/").filter(Boolean);
+    const parts = relPath(item).split("/").filter(Boolean);
     return parts.length > 1 ? parts[0] : "";
 };
 
@@ -66,6 +72,7 @@ export default () => {
     const canImport = user?.id === 1 || user?.role_code === "root" || user?.role_code === "dqa";
     const [records, setRecords] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
+    const [filterProductId, setFilterProductId] = useState<number | undefined>();
     const [open, setOpen] = useState(false);
     const [products, setProducts] = useState<any[]>([]);
     const [productId, setProductId] = useState<number | undefined>();
@@ -77,20 +84,29 @@ export default () => {
     const [checking, setChecking] = useState(false);
     const [importing, setImporting] = useState(false);
     const [imported, setImported] = useState(false);
+    const [recordId, setRecordId] = useState(0);
+    const [retrying, setRetrying] = useState("");
     const filesRef = useRef<File[]>([]);
+    const folderRef = useRef("");
+    const recordRef = useRef(0);
     const pickRef = useRef<any[]>([]);
     const pickTimer = useRef<number>(0);
 
-    const load = () => {
+    const load = (pid: number = filterProductId || 0) => {
         setLoading(true);
-        ApiImport.list_import_records({ page_index: 0, page_size: 100 }).then((res: any) => {
+        ApiImport.list_import_records({ page_index: 0, page_size: 100, product_id: pid || 0 }).then((res: any) => {
             setLoading(false);
             if (res.code === ApiImport.C_OK) setRecords(res.data?.rows || []);
             else message.error(res.msg);
         }).catch(() => setLoading(false));
     };
 
-    useEffect(() => { load(); }, []);
+    useEffect(() => {
+        load(0);
+        ApiProduct.list_product({ page_size: 10000 }).then((res: any) => {
+            if (res.code === ApiProduct.C_OK) setProducts(res.data?.rows || []);
+        });
+    }, []);
 
     const resetDlg = () => {
         setProductId(undefined);
@@ -100,7 +116,11 @@ export default () => {
         setFolderName("");
         setRows([]);
         setImported(false);
+        setRecordId(0);
+        setRetrying("");
         filesRef.current = [];
+        folderRef.current = "";
+        recordRef.current = 0;
         pickRef.current = [];
     };
 
@@ -118,7 +138,11 @@ export default () => {
         setFolderName("");
         setRows([]);
         setImported(false);
+        setRecordId(0);
+        setRetrying("");
         filesRef.current = [];
+        folderRef.current = "";
+        recordRef.current = 0;
         pickRef.current = [];
         setReady(false);
         setMissing([]);
@@ -149,7 +173,9 @@ export default () => {
             seen.add(name);
             kept.push(file);
         });
+        if (!folder) folder = kept.map((f) => folderOf(f)).find(Boolean) || "";
         setImported(false);
+        folderRef.current = folder;
         setFolderName(folder);
         filesRef.current = kept;
         setFiles(kept);
@@ -196,17 +222,48 @@ export default () => {
             return;
         }
         setImporting(true);
-        ApiImport.import_files({ product_id: productId, files, folder_name: folderName }).then((res: any) => {
+        const folder = folderRef.current || folderName || files.map((f) => folderOf(f)).find(Boolean) || "";
+        ApiImport.import_files({ product_id: productId, files, folder_name: folder }).then((res: any) => {
             setImporting(false);
             if (res.code === ApiImport.C_OK) {
                 message.success("导入完成");
                 setRows(res.data?.rows || []);
                 setImported(true);
+                setRecordId(res.data?.record_id || 0);
+                recordRef.current = res.data?.record_id || 0;
                 load();
             } else {
                 message.error(res.msg);
             }
         }).catch(() => setImporting(false));
+    };
+
+    const retryFile = (filename: string) => {
+        if (!productId) {
+            message.warning("请选择产品和完整版本");
+            return;
+        }
+        const file = filesRef.current.find((f) => f.name === filename);
+        if (!file) {
+            message.warning("找不到这一份文件，请重新选择文件夹");
+            return;
+        }
+        setRetrying(filename);
+        const folder = folderRef.current || folderName || folderOf(file) || "";
+        ApiImport.import_files({ product_id: productId, files: [file], folder_name: folder, record_id: recordRef.current || recordId }).then((res: any) => {
+            setRetrying("");
+            if (res.code === ApiImport.C_OK) {
+                const next = (res.data?.rows || [])[0];
+                if (next) setRows((prev) => prev.map((r) => (r.filename === filename ? { ...r, ...next } : r)));
+                if (res.data?.record_id) {
+                    setRecordId(res.data.record_id);
+                    recordRef.current = res.data.record_id;
+                }
+                load();
+            } else {
+                message.error(res.msg);
+            }
+        }).catch(() => setRetrying(""));
     };
 
     const columns = [
@@ -232,13 +289,14 @@ export default () => {
         },
         {
             title: "结果说明", dataIndex: "result_detail", width: 220, ellipsis: true,
+            onCell: () => ({ className: "doc-import-result-cell" }),
             render: (_: any, row: any) => {
                 const text = resultSummary(row);
                 return text ? (
                     <Tooltip title={<span style={{ whiteSpace: "pre-wrap" }}>{text}</span>}>
-                        <span style={{ fontSize: 12, color: "#6b7280", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "inline-block", maxWidth: 200 }}>{text}</span>
+                        <span className="doc-import-result">{text}</span>
                     </Tooltip>
-                ) : <span style={{ color: "#ccc" }}>-</span>;
+                ) : <span className="doc-import-result doc-import-result-empty">-</span>;
             },
         },
         {
@@ -279,9 +337,22 @@ export default () => {
     return (
         <div className="page div-v doc-records-page">
             <div className="doc-records-body">
-                <div className="doc-records-actions">
+                <div className="doc-import-toolbar">
+                    <div className="doc-import-filter">
+                        <ProductVersionSelect
+                            products={products}
+                            value={filterProductId}
+                            allowClear
+                            includeAll
+                            deferChangeUntilVersionSelect
+                            onChange={(pid) => {
+                                setFilterProductId(pid);
+                                load(pid || 0);
+                            }}
+                        />
+                    </div>
                     <Space>
-                        <Button size="small" onClick={load}>刷新</Button>
+                        <Button size="small" onClick={() => load()}>刷新</Button>
                         {canImport && <Button size="small" type="primary" onClick={openDlg}>一键导入</Button>}
                     </Space>
                 </div>
@@ -290,7 +361,7 @@ export default () => {
             <Modal
                 title="一键导入"
                 open={open}
-                onCancel={() => { if (!importing) { setOpen(false); resetDlg(); } }}
+                onCancel={() => { if (!importing && !retrying) { setOpen(false); resetDlg(); } }}
                 footer={null}
                 width={960}
                 destroyOnClose
@@ -355,13 +426,23 @@ export default () => {
                                 return v || "";
                             },
                         },
-                        ...(!imported ? [{
+                        {
                             title: "操作",
-                            width: 80,
-                            render: (_: any, row: any) => (
-                                <Button type="link" size="small" onClick={() => removeFile(row.filename)}>删除</Button>
-                            ),
-                        }] : []),
+                            width: 100,
+                            render: (_: any, row: any) => {
+                                if (!imported) {
+                                    return <Button type="link" size="small" onClick={() => removeFile(row.filename)}>删除</Button>;
+                                }
+                                if (row.status === "失败") {
+                                    return (
+                                        <Button type="link" size="small" loading={retrying === row.filename} disabled={!!retrying} onClick={() => retryFile(row.filename)}>
+                                            重新导入
+                                        </Button>
+                                    );
+                                }
+                                return "";
+                            },
+                        },
                     ]}
                 />
             </Modal>

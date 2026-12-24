@@ -68,8 +68,18 @@ def _ext(filename):
     return ext
 
 
+def _base_name(filename):
+    return os.path.basename(str(filename or "").replace("\\", "/"))
+
+
+def _folder_from_name(filename):
+    path = str(filename or "").replace("\\", "/").strip("/")
+    parts = [p for p in path.split("/") if p]
+    return parts[0] if len(parts) > 1 else ""
+
+
 def _stem(filename):
-    return os.path.splitext(os.path.basename(str(filename or "")))[0]
+    return os.path.splitext(_base_name(filename))[0]
 
 
 def _norm(text):
@@ -196,6 +206,150 @@ def _cell_text(value):
     if value is None:
         return ""
     return re.sub(r"\s+", " ", str(value).strip())
+
+
+def _cyber_cap_text(value):
+    if value is None:
+        return ""
+    return str(value).replace("\r\n", "\n").strip()
+
+
+def _cyber_cap_merged_value(ws, coord):
+    cell = ws[coord]
+    for merged in ws.merged_cells.ranges:
+        if cell.coordinate in merged:
+            return ws.cell(merged.min_row, merged.min_col).value
+    return cell.value
+
+
+def _cyber_cap_cells(data):
+    from .serv_cyber_cap_doc import SCHEMA, SHEET_NAME
+    book = load_workbook(BytesIO(data), data_only=True)
+    if SHEET_NAME not in book.sheetnames:
+        raise RuntimeError("工作表与模板不符")
+    ws = book[SHEET_NAME]
+    coords = []
+    for section in SCHEMA.get("sections") or []:
+        for item in section.get("items") or []:
+            if item.get("kind") == "qa":
+                if item.get("answer_cell"):
+                    coords.append(item["answer_cell"])
+                if item.get("note_cell"):
+                    coords.append(item["note_cell"])
+            elif item.get("kind") == "remark" and item.get("cell"):
+                coords.append(item["cell"])
+    for coord in SCHEMA.get("rdmp_cells") or []:
+        if coord not in coords:
+            coords.append(coord)
+    if not coords:
+        raise RuntimeError("工作表与模板不符")
+    return {"cells": {coord: _cyber_cap_text(_cyber_cap_merged_value(ws, coord)) for coord in coords}}
+
+
+def _sheet_rows(data):
+    book = load_workbook(BytesIO(data), data_only=True)
+    ws = book[book.sheetnames[0]]
+    rows = []
+    max_col = min(max(ws.max_column or 1, 9), 20)
+    for r in range(1, ws.max_row + 1):
+        values = []
+        for c in range(1, max_col + 1):
+            values.append(_cyber_cap_text(_cyber_cap_merged_value(ws, ws.cell(r, c).coordinate)))
+        rows.append(values)
+    return rows
+
+
+def _deq_excel_content(data):
+    from .serv_deq_doc import _HEADER
+    rows = _sheet_rows(data)
+    header_idx = next((i for i, row in enumerate(rows) if row and _norm(row[0]) == "序号" and any("名称" in _norm(x) for x in row)), -1)
+    if header_idx < 0:
+        raise RuntimeError("表头与模板不符")
+    out = [list(_HEADER)]
+    width = len(_HEADER)
+    for row in rows[header_idx + 1:]:
+        cells = [(row[i] if i < len(row) else "") for i in range(width)]
+        if any(cells):
+            out.append(cells)
+    if len(out) <= 1:
+        raise RuntimeError("表头与模板不符")
+    return {"rows": out}
+
+
+def _teq_excel_content(data):
+    from .serv_teq_doc import _HEADER
+    rows = _sheet_rows(data)
+    header_idx = next((i for i, row in enumerate(rows) if row and _norm(row[0]) == "序号" and any("名称" in _norm(x) for x in row)), -1)
+    if header_idx < 0:
+        raise RuntimeError("表头与模板不符")
+    out = [list(_HEADER)]
+    width = len(_HEADER)
+    for row in rows[header_idx + 1:]:
+        cells = [(row[i] if i < len(row) else "") for i in range(width)]
+        if any(cells):
+            out.append(cells)
+    if len(out) <= 1:
+        raise RuntimeError("表头与模板不符")
+    return {"rows": out}
+
+
+def _crr_label_value(rows, label):
+    want = _norm(label)
+    for row in rows:
+        for i, cell in enumerate(row):
+            if _norm(cell) != want:
+                continue
+            for nxt in row[i + 1:]:
+                text = str(nxt or "").strip()
+                if text and _norm(text) not in (want, "检查日期", "审核人", "被审核人", "审核依据", "代码地址"):
+                    return text
+    return ""
+
+
+def _crr_excel_content(data):
+    rows = _sheet_rows(data)
+    header_idx = next((i for i, row in enumerate(rows) if row and _norm(row[0]) == "编号" and any("问题" in _norm(x) for x in row)), -1)
+    if header_idx < 0:
+        raise RuntimeError("表头与模板不符")
+    checklist = [["编号", "问题", "是", "否", "不适用", "备注"]]
+    categories = ("结构", "文档", "变量", "算法操作", "循环和分支")
+    for row in rows[header_idx + 1:]:
+        first = str(row[0] if row else "").strip()
+        if first.startswith("结论"):
+            break
+        if not any(str(x or "").strip() for x in row):
+            continue
+        if _norm(first) in categories:
+            checklist.append([first, "", "", "", "", ""])
+            continue
+        checklist.append([
+            first,
+            str(row[1] if len(row) > 1 else "").strip(),
+            str(row[3] if len(row) > 3 else "").strip(),
+            str(row[4] if len(row) > 4 else "").strip(),
+            str(row[5] if len(row) > 5 else "").strip(),
+            str(row[6] if len(row) > 6 else "").strip(),
+        ])
+    conclusion = ""
+    for row in rows:
+        text = " ".join(str(x or "") for x in row)
+        if "结论" not in text:
+            continue
+        for name in ("有条件通过", "不通过", "通过"):
+            if name in text and ("☑" in text or "√" in text or "■" in text or "✓" in text):
+                conclusion = name
+                break
+        if conclusion:
+            break
+    return {
+        "code_url": _crr_label_value(rows, "代码地址"),
+        "check_date": _crr_label_value(rows, "检查日期"),
+        "auditee": _crr_label_value(rows, "被审核人"),
+        "auditor": _crr_label_value(rows, "审核人"),
+        "basis": _crr_label_value(rows, "审核依据") or "《代码管理制度》",
+        "checklist": checklist,
+        "conclusion": conclusion,
+    }
 
 
 def _excel_tables(data):
@@ -379,32 +533,44 @@ class Server(object):
         rows = [self._preview_one(name, catalog) for name in (filenames or [])]
         return Resp.resp_ok(data={"rows": rows})
 
-    async def import_files(self, product_id: int, files, folder_name: str = ""):
+    async def import_files(self, product_id: int, files, folder_name: str = "", record_id: int = 0):
         ready = self.check_prereq(product_id)
         if not _ok(ready):
             return ready
         if not ready.data.get("ready"):
             return Resp.resp_err(msg="请先补齐：" + "、".join(ready.data.get("missing") or []))
         catalog = self._catalog(product_id)
+        folder = str(folder_name or "").strip()
         items = []
         for file in files or []:
-            filename = getattr(file, "filename", "") or ""
+            raw_name = getattr(file, "filename", "") or ""
+            if not folder:
+                folder = _folder_from_name(raw_name)
+            filename = _base_name(raw_name)
             data = await file.read()
             items.append((filename, data))
         items.sort(key=lambda x: (0 if "需求规格说明" in _stem(x[0]) else 1, x[0]))
         rows = []
         for filename, data in items:
             rows.append(await self._import_one(product_id, filename, data, catalog))
-        self._save_record(product_id, rows, folder_name)
-        return Resp.resp_ok(data={"rows": rows})
+        if record_id:
+            updated = self._update_record(record_id, product_id, rows)
+            if not _ok(updated):
+                return updated
+            rec_id = record_id
+        else:
+            rec_id = self._save_record(product_id, rows, folder)
+        return Resp.resp_ok(data={"rows": rows, "record_id": rec_id or 0})
 
-    def list_import_records(self, page_index: int = 0, page_size: int = 100):
+    def list_import_records(self, page_index: int = 0, page_size: int = 100, product_id: int = 0):
         from ..model.doc_record import DocImportRecord
         from ..api import CtxUser
         op_user = CtxUser.get()
         op_name = (op_user.nick_name or op_user.name or "") if op_user else ""
         is_admin = bool(op_user and (op_user.id == 1 or (op_user.role_code or "") in ("root", "dqa")))
         where = [] if is_admin else [DocImportRecord.operator == op_name]
+        if product_id:
+            where.append(DocImportRecord.product_id == product_id)
         total = db.session.execute(select(func.count(DocImportRecord.id)).where(*where)).scalar() or 0
         recs = db.session.execute(
             select(DocImportRecord).where(*where).order_by(DocImportRecord.id.desc())
@@ -461,9 +627,44 @@ class Server(object):
             )
             db.session.add(rec)
             db.session.commit()
+            return rec.id
         except Exception:
             logger.exception("")
             db.session.rollback()
+        return 0
+
+    def _update_record(self, record_id, product_id, rows):
+        from ..model.doc_record import DocImportRecord
+        rec = db.session.execute(select(DocImportRecord).where(DocImportRecord.id == record_id)).scalars().first()
+        if not rec or rec.product_id != product_id:
+            return Resp.resp_err(msg=ts("msg_obj_null"))
+        try:
+            detail = json.loads(rec.result_detail or "[]")
+        except Exception:
+            detail = []
+        if not isinstance(detail, list):
+            detail = []
+        by_name = {str(item.get("filename") or ""): item for item in detail if isinstance(item, dict)}
+        for row in rows or []:
+            name = str(row.get("filename") or "")
+            item = {
+                "filename": name,
+                "title": row.get("title") or "",
+                "status": row.get("status") or "",
+                "msg": row.get("msg") or ("数据已存在" if row.get("status") == "跳过" else (row.get("status") if row.get("status") in ("失败", "未匹配") else "")),
+            }
+            if name in by_name:
+                by_name[name].update(item)
+            else:
+                detail.append(item)
+                by_name[name] = item
+        rec.doc_count = len(detail)
+        rec.success_count = sum(1 for item in detail if item.get("status") == "成功")
+        rec.skip_count = sum(1 for item in detail if item.get("status") == "跳过")
+        rec.fail_count = sum(1 for item in detail if item.get("status") in ("失败", "未匹配"))
+        rec.result_detail = json.dumps(detail, ensure_ascii=False)
+        db.session.commit()
+        return Resp.resp_ok()
 
     def _preview_one(self, filename, catalog):
         info = self._match(filename, catalog)
@@ -471,7 +672,8 @@ class Server(object):
         if not info:
             return {"filename": filename, "title": "", "version": version, "status": "未匹配", "msg": "未匹配"}
         kind = self._file_kind(filename)
-        if kind != info["format"]:
+        allowed = info.get("formats") or [info.get("format")]
+        if kind not in allowed:
             return {"filename": filename, "title": info["title"], "version": version, "status": "失败", "msg": "格式与该列表不符"}
         return {"filename": filename, "title": info["title"], "version": version, "status": "待导入", "msg": ""}
 
@@ -485,7 +687,7 @@ class Server(object):
             return preview
         version = preview["version"]
         try:
-            if info["format"] == "docx":
+            if self._file_kind(filename) == "docx":
                 payload, save_name = _to_docx(filename, data)
             else:
                 payload, save_name = _to_xlsx(filename, data)
@@ -523,6 +725,8 @@ class Server(object):
             return None
         hits = []
         for item in catalog:
+            if "评审记录" in stem and item.get("key") == "test_set":
+                continue
             names = [_norm(item["title"])] + [_norm(x) for x in item.get("aliases") or []]
             best = max((n for n in names if n and n in stem), key=len, default="")
             if best:
@@ -545,7 +749,13 @@ class Server(object):
     def _catalog(self, product_id):
         items = []
         for key, title, fmt, perm, group in self._static_lists():
-            items.append({"key": key, "title": title, "format": fmt, "edit_perm": perm, "group": group, "aliases": []})
+            formats = ["docx", "xlsx"] if key in ("deq_doc", "teq_doc", "crr_doc") else [fmt]
+            aliases = []
+            if key == "dem_doc":
+                aliases = ["开发环境维护记说明"]
+            elif key == "tem_doc":
+                aliases = ["测试环境维护记录说明"]
+            items.append({"key": key, "title": title, "format": fmt, "formats": formats, "edit_perm": perm, "group": group, "aliases": aliases})
         items.extend(self._model_lists(product_id))
         items.extend(self._data_lists(product_id))
         items.extend(self._test_set_lists())
@@ -564,7 +774,7 @@ class Server(object):
             ("rmp_doc", "风险管理计划", "docx", "rmp_doc_edit", "product"),
             ("pha_doc", "初步危害分析清单", "docx", "pha_doc_edit", "product"),
             ("nsr_doc", "自研软件网络安全研究报告", "docx", "nsr_doc_edit", "product"),
-            ("cyber_cap_doc", "网络安全能力分析", "docx", "cyber_cap_doc_edit", "product"),
+            ("cyber_cap_doc", "网络安全能力分析", "xlsx", "cyber_cap_doc_edit", "product"),
             ("label_doc", "产品标签样稿", "docx", "label_doc_edit", "product"),
             ("nsmp_doc", "网络安全维护计划", "docx", "nsmp_doc_edit", "product"),
             ("risk_mgmt_doc", "风险管理报告", "docx", "risk_mgmt_doc_edit", "product"),
@@ -709,7 +919,75 @@ class Server(object):
             from .serv_test_set import Server as S
             from ..obj.tobj_test_set import TestSetForm
             return await S().add_test_set(TestSetForm(product_id=product_id, stage=info.get("stage")), upload)
+        if key == "cyber_cap_doc":
+            return await self._write_cyber_cap(product_id, version, data)
+        if key == "deq_doc" and self._file_kind(filename) == "xlsx":
+            return await self._write_deq_excel(product_id, version, data)
+        if key == "teq_doc" and self._file_kind(filename) == "xlsx":
+            return await self._write_teq_excel(product_id, version, data)
+        if key == "crr_doc" and self._file_kind(filename) == "xlsx":
+            return await self._write_crr_excel(product_id, version, data)
         return await self._add_and_fill(product_id, version, info, filename, data)
+
+    async def _write_cyber_cap(self, product_id, version, data):
+        content = _cyber_cap_cells(data)
+        from .serv_cyber_cap_doc import Server as S
+        from ..obj.tobj_cyber_cap_doc import CyberCapDocForm
+        added = await S().add_cyber_cap_doc(CyberCapDocForm(product_id=product_id, version=version))
+        if not _ok(added):
+            return added
+        doc_id = _new_id(added)
+        if not doc_id:
+            return Resp.resp_err(msg="导入失败")
+        updated = await S().update_cyber_cap_doc(CyberCapDocForm(id=doc_id, content=content))
+        if not _ok(updated):
+            return updated
+        return added
+
+    async def _write_deq_excel(self, product_id, version, data):
+        content = _deq_excel_content(data)
+        from .serv_deq_doc import Server as S
+        from ..obj.tobj_deq_doc import DeqDocForm
+        added = await S().add_deq_doc(DeqDocForm(product_id=product_id, version=version))
+        if not _ok(added):
+            return added
+        doc_id = _new_id(added)
+        if not doc_id:
+            return Resp.resp_err(msg="导入失败")
+        updated = await S().update_deq_doc(DeqDocForm(id=doc_id, content=content))
+        if not _ok(updated):
+            return updated
+        return added
+
+    async def _write_teq_excel(self, product_id, version, data):
+        content = _teq_excel_content(data)
+        from .serv_teq_doc import Server as S
+        from ..obj.tobj_teq_doc import TeqDocForm
+        added = await S().add_teq_doc(TeqDocForm(product_id=product_id, version=version))
+        if not _ok(added):
+            return added
+        doc_id = _new_id(added)
+        if not doc_id:
+            return Resp.resp_err(msg="导入失败")
+        updated = await S().update_teq_doc(TeqDocForm(id=doc_id, content=content))
+        if not _ok(updated):
+            return updated
+        return added
+
+    async def _write_crr_excel(self, product_id, version, data):
+        content = _crr_excel_content(data)
+        from .serv_crr_doc import Server as S
+        from ..obj.tobj_crr_doc import CrrDocForm
+        added = await S().add_crr_doc(CrrDocForm(product_id=product_id, version=version))
+        if not _ok(added):
+            return added
+        doc_id = _new_id(added)
+        if not doc_id:
+            return Resp.resp_err(msg="导入失败")
+        updated = await S().update_crr_doc(CrrDocForm(id=doc_id, content=content))
+        if not _ok(updated):
+            return updated
+        return added
 
     async def _add_and_fill(self, product_id, version, info, filename, data):
         spec = self._writer(info)

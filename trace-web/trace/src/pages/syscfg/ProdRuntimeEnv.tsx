@@ -9,10 +9,19 @@ import { canWriteProduct } from "../productWrite";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProdRuntimeEnv";
 import * as ApiProduct from "@/api/ApiProduct";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import ProdRuntimeEnvDetail from "./ProdRuntimeEnvDetail";
 import "../risk_mgmt/RiskMgmtParticipants.less";
 
 const pageSizeOptions = [20, 50, 100];
+
+const RUNTIME_FIELDS = [
+    "arch",
+    "srv_cpu", "srv_memory", "srv_gpu", "srv_disk", "srv_nic",
+    "srv_os", "srv_cuda",
+    "cli_cpu", "cli_memory", "cli_resolution", "cli_os", "cli_browser",
+    "net_lan", "net_wan",
+];
 
 enum DlgTypes {
     add = "add",
@@ -39,6 +48,7 @@ export default () => {
         targetRow: {} as any,
         dlgType: null as string | null,
         expandedKeys: [] as number[],
+        selectedRowKeys: [] as any[],
     });
 
     const loadSaved = (products: any[]) => {
@@ -104,18 +114,61 @@ export default () => {
         doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
     };
 
+    const switchExpandedProduct = (prodId: number) => {
+        const id = Number(prodId);
+        if (!id) return;
+        const exists = (data.rows || []).some((row: any) => Number(row.id) === id);
+        const hit = (data.products || []).find((row: any) => Number(row.id) === id);
+        dispatch({
+            expandedKeys: [id],
+            rows: exists || !hit ? data.rows : [hit, ...(data.rows || [])],
+        });
+    };
+
+    const openAddedProduct = (prodId: number, arch: string) => {
+        const extraMap = new Map(data.extraMap || []);
+        extraMap.set(prodId, { id: prodId, arch: arch || "" });
+        dispatch({ dlgType: null, expandedKeys: [prodId], extraMap });
+        message.success("新增成功");
+        doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, 1, data.pageSize, extraMap);
+    };
+
     const doAddNavigate = () => {
         addForm.validateFields().then((values) => {
-            const prodId = values.prod_id;
+            const prodId = Number(values.prod_id);
             if (!prodId) {
                 message.warning(sprintf(ts("msg_select"), { label: ts("product.product") }));
                 return;
             }
-            const extraMap = new Map(data.extraMap || []);
-            if (!extraMap.has(prodId)) extraMap.set(prodId, { id: prodId, arch: "" });
-            dispatch({ dlgType: null, expandedKeys: [prodId], extraMap });
-            message.success("新增成功");
-            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, 1, data.pageSize, extraMap);
+            dispatch({ loading: true });
+            Api.get_prod_runtime_env({ prod_id: prodId }).then((got: any) => {
+                if (got.code !== Api.C_OK) {
+                    dispatch({ loading: false });
+                    message.error(got.msg);
+                    return;
+                }
+                const form = got.data || {};
+                if (form.id) {
+                    dispatch({ loading: false });
+                    openAddedProduct(prodId, form.arch || "");
+                    return;
+                }
+                const payload: any = { prod_id: prodId, tables: form.tables || [] };
+                RUNTIME_FIELDS.forEach((key) => {
+                    payload[key] = form[key] ?? "";
+                });
+                return Api.save_prod_runtime_env(payload).then((saved: any) => {
+                    dispatch({ loading: false });
+                    if (saved.code === Api.C_OK) {
+                        openAddedProduct(prodId, form.arch || "");
+                    } else {
+                        message.error(saved.msg);
+                    }
+                });
+            }).catch(() => {
+                dispatch({ loading: false });
+                message.error("新增失败");
+            });
         });
     };
 
@@ -140,6 +193,19 @@ export default () => {
             message.error("删除失败");
         });
     };
+
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: ({ id }) => Api.delete_prod_runtime_env({ prod_id: id }),
+        cOk: Api.C_OK,
+        getRowLabel: (row) => [row?.name, row?.full_version].filter(Boolean).join(" "),
+        onRefresh: () => {
+            dispatch({ expandedKeys: [] });
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
+        },
+    });
 
     useEffect(() => {
         doSearch({}, data.pageIndex, data.pageSize);
@@ -240,15 +306,21 @@ export default () => {
                     </Row>
                 </Form>
                 {canWrite ? (
-                <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
-                    {ts("add")}
-                </Button>
+                <Space>
+                    <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
+                        {ts("add")}
+                    </Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>
+                        {ts("batch_delete")}
+                    </Button>
+                </Space>
                 ) : null}
             </div>
             <Table
                 className="expand risk-part-list-table"
                 columns={columns}
                 rowKey={(item: any) => item.id}
+                rowSelection={canWrite ? getDocTableRowSelection(data, dispatch) : undefined}
                 dataSource={data.rows}
                 loading={data.loading}
                 pagination={{
@@ -268,7 +340,7 @@ export default () => {
                     expandedRowKeys: data.expandedKeys || [],
                     showExpandColumn: false,
                     expandedRowRender: (row) => (
-                        <ProdRuntimeEnvDetail prodId={row.id} readOnly={!canWrite} onChanged={refreshAfterChange} />
+                        <ProdRuntimeEnvDetail prodId={row.id} readOnly={!canWrite} products={data.products} onChanged={refreshAfterChange} onProductChange={switchExpandedProduct} />
                     ),
                 }}
             />
@@ -296,7 +368,7 @@ export default () => {
                             }}
                         />
                     </Form.Item>
-                    <div style={{ color: "#888" }}>选择产品后在本页展开该产品运行环境；若尚未保存，将预填模板默认值，首次编辑保存后落库。</div>
+                    <div style={{ color: "#888" }}>选择产品后在本页展开该产品运行环境；若尚未保存，将写入模板默认值。</div>
                 </Form>
             </Modal>
             <Modal

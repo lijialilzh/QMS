@@ -9,6 +9,7 @@ import { canWriteProduct } from "../productWrite";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProjectTimeline";
 import * as ApiProduct from "@/api/ApiProduct";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import ProjectTimelineDetail from "./ProjectTimelineDetail";
 import "./ProjectTimeline.less";
 import "../prod_risk/ProdDhfs.less";
@@ -52,6 +53,7 @@ export default () => {
         dlgType: null as string | null,
         expandedKeys: [] as number[],
         expandReadOnly: false,
+        selectedRowKeys: [] as any[],
     });
 
     const loadCounts = () => {
@@ -109,7 +111,18 @@ export default () => {
 
     const refreshAfterChange = () => {
         loadCounts().then((map) => {
-            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize, map);
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize, map, data.expandedKeys);
+        });
+    };
+
+    const switchExpandedProduct = (prodId: number) => {
+        const id = Number(prodId);
+        if (!id) return;
+        const exists = (data.rows || []).some((row: any) => Number(row.id) === id);
+        const hit = (data.products || []).find((row: any) => Number(row.id) === id);
+        dispatch({
+            expandedKeys: [id],
+            rows: exists || !hit ? data.rows : [hit, ...(data.rows || [])],
         });
     };
 
@@ -155,32 +168,45 @@ export default () => {
         });
     };
 
+    const deleteProductTimeline = async ({ id }: { id: number | string }) => {
+        const res: any = await Api.list_timeline({ prod_id: id });
+        if (res.code !== Api.C_OK) return res;
+        const ids = ((res && res.data && res.data.rows) || []).map((r: any) => r.id).filter(Boolean);
+        if (!ids.length) return { code: Api.C_OK };
+        return Api.delete_timeline_row({ id: ids.join(",") });
+    };
+
     const doDelete = () => {
         const row = data.targetRow || {};
         if (!row.id) return;
         dispatch({ loading: true });
-        Api.list_timeline({ prod_id: row.id }).then((res: any) => {
-            const ids = ((res && res.data && res.data.rows) || []).map((r: any) => r.id).filter(Boolean);
-            if (!ids.length) {
-                dispatch({ loading: false, dlgType: null });
+        deleteProductTimeline({ id: row.id }).then((del: any) => {
+            dispatch({ loading: false });
+            if (del.code === Api.C_OK) {
+                dispatch({ dlgType: null });
+                message.success(del.msg || ts("save_success"));
                 doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
-                return;
+            } else {
+                message.error(del.msg);
             }
-            return Api.delete_timeline_row({ id: ids.join(",") }).then((del: any) => {
-                dispatch({ loading: false });
-                if (del.code === Api.C_OK) {
-                    dispatch({ dlgType: null });
-                    message.success(del.msg || ts("save_success"));
-                    doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
-                } else {
-                    message.error(del.msg);
-                }
-            });
         }).catch(() => {
             dispatch({ loading: false });
             message.error("删除失败");
         });
     };
+
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: deleteProductTimeline,
+        cOk: Api.C_OK,
+        getRowLabel: (row) => [row?.name, row?.full_version].filter(Boolean).join(" "),
+        onRefresh: () => {
+            dispatch({ expandedKeys: [] });
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
+        },
+    });
 
     useEffect(() => {
         doSearch({}, data.pageIndex, data.pageSize);
@@ -290,15 +316,21 @@ export default () => {
                     </Row>
                 </Form>
                 {canWrite ? (
-                <Button type="primary" onClick={openAddModal}>
-                    {ts("add")}
-                </Button>
+                <Space>
+                    <Button type="primary" onClick={openAddModal}>
+                        {ts("add")}
+                    </Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>
+                        {ts("batch_delete")}
+                    </Button>
+                </Space>
                 ) : null}
             </div>
             <Table
                 className="expand prod-dhfs-list-table risk-part-list-table"
                 columns={columns}
                 rowKey={(item: any) => item.id}
+                rowSelection={canWrite ? getDocTableRowSelection(data, dispatch) : undefined}
                 dataSource={(data.expandedKeys || []).length
                     ? data.rows.filter((row: any) => (data.expandedKeys || []).includes(row.id))
                     : data.rows}
@@ -322,7 +354,7 @@ export default () => {
                     expandedRowKeys: data.expandedKeys || [],
                     showExpandColumn: false,
                     expandedRowRender: (row) => (
-                        <ProjectTimelineDetail prodId={row.id} readOnly={data.expandReadOnly} embedded onChanged={refreshAfterChange} />
+                        <ProjectTimelineDetail prodId={row.id} readOnly={data.expandReadOnly} embedded products={data.products} onChanged={refreshAfterChange} onProductChange={switchExpandedProduct} />
                     ),
                 }}
             />

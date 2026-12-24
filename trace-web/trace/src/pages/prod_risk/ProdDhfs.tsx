@@ -9,6 +9,7 @@ import { canWriteProduct } from "../productWrite";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProdDhf";
 import * as ApiProduct from "@/api/ApiProduct";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import ProdDhfDetail from "./ProdDhfDetail";
 import "./ProdDhfs.less";
 import "../risk_mgmt/RiskMgmtParticipants.less";
@@ -66,6 +67,7 @@ export default () => {
         dlgType: null as string | null,
         expandedKeys: [] as number[],
         expandReadOnly: false,
+        selectedRowKeys: [] as any[],
     });
 
     const loadDhfCounts = () => {
@@ -123,7 +125,8 @@ export default () => {
 
     const refreshAfterChange = () => {
         loadDhfCounts().then((map) => {
-            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize, map);
+            const pageIndex = (data.expandedKeys || []).length ? 1 : data.pageIndex;
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, pageIndex, data.pageSize, map, data.expandedKeys);
         });
     };
 
@@ -259,6 +262,19 @@ export default () => {
         });
     };
 
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: ({ id }) => Api.delete_prod_dhfs_by_prod_id({ prod_id: id }),
+        cOk: Api.C_OK,
+        getRowLabel: (row) => [row?.name, row?.full_version].filter(Boolean).join(" "),
+        onRefresh: () => {
+            dispatch({ expandedKeys: [] });
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
+        },
+    });
+
     useEffect(() => {
         doSearch({}, data.pageIndex, data.pageSize);
         loadDhfCounts();
@@ -380,15 +396,21 @@ export default () => {
                     </Row>
                 </Form>
                 {canWrite ? (
-                <Button type="primary" onClick={openAddModal}>
-                    {ts("add")}
-                </Button>
+                <Space>
+                    <Button type="primary" onClick={openAddModal}>
+                        {ts("add")}
+                    </Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>
+                        {ts("batch_delete")}
+                    </Button>
+                </Space>
                 ) : null}
             </div>
             <Table
                 className="expand prod-dhfs-list-table risk-part-list-table"
                 columns={columns}
                 rowKey={(item: any) => item.id}
+                rowSelection={canWrite ? getDocTableRowSelection(data, dispatch) : undefined}
                 dataSource={(data.expandedKeys || []).length
                     ? data.rows.filter((row: any) => (data.expandedKeys || []).includes(row.id))
                     : data.rows}

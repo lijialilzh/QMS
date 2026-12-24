@@ -8,6 +8,7 @@ import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiQaDoc";
 import * as ApiProduct from "@/api/ApiProduct";
 import { sanitizeListQuery } from "../doc_shared/sanitizeListQuery";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import "../risk_mgmt/RiskMgmtDocs.less";
 
 const pageSizeOptions = [20, 50, 100];
@@ -38,6 +39,7 @@ export default () => {
         editingFileNoId: 0,
         editingFileNoValue: "",
         savingFileNoId: 0,
+        selectedRowKeys: [] as any[],
     });
     const title = QA_KINDS[kind] || "质量文件";
 
@@ -79,8 +81,18 @@ export default () => {
 
     useEffect(() => {
         queryForm.resetFields();
+        dispatch({ selectedRowKeys: [] });
         doSearch({}, 1, data.pageSize);
     }, [kind]);
+
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: Api.delete_qa_doc,
+        cOk: Api.C_OK,
+        onRefresh: () => doSearch(queryForm.getFieldsValue(), data.pageIndex, data.pageSize),
+    });
 
     const doAdd = () => {
         addForm.validateFields().then((values) => {
@@ -188,9 +200,13 @@ export default () => {
                         </Col>
                     </Row>
                 </Form>
-                <Button type="primary" onClick={() => { addForm.resetFields(); addForm.setFieldsValue({ version: "A0" }); dispatch({ open: true }); }}>新增</Button>
+                <Space>
+                    <Button type="primary" onClick={() => { addForm.resetFields(); addForm.setFieldsValue({ version: "A0" }); dispatch({ open: true }); }}>新增</Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>批量删除</Button>
+                </Space>
             </div>
             <Table
+                rowSelection={getDocTableRowSelection(data, dispatch)}
                 className="expand risk-doc-table"
                 rowKey="id"
                 loading={data.loading}

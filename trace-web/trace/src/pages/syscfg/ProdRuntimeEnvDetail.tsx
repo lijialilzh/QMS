@@ -3,9 +3,11 @@ import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useData } from "@/common";
+import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProdRuntimeEnv";
 import "./ProdRuntimeEnv.less";
 import "../risk_mgmt/RiskMgmtParticipants.less";
+import "../prod_risk/ProdDhfDetail.less";
 
 const FIELDS = [
     "arch",
@@ -33,7 +35,7 @@ const cellMerge = (cells: any[][], r: number, ci: number) => {
     return { skip: false, span };
 };
 
-export default ({ prodId, readOnly, onChanged }: { prodId: number; readOnly?: boolean; onChanged?: () => void }) => {
+export default ({ prodId, readOnly, onChanged, products, onProductChange }: { prodId: number; readOnly?: boolean; onChanged?: () => void; products?: any[]; onProductChange?: (prodId: number) => void }) => {
     const { t: ts } = useTranslation();
     const [data, dispatch] = useData({
         form: {} as any,
@@ -167,8 +169,29 @@ export default ({ prodId, readOnly, onChanged }: { prodId: number; readOnly?: bo
     const tables: any[] = data.form.tables || [];
 
     return (
-        <div className="risk-part-nested prod-runtime-env">
+        <div className="risk-part-nested prod-runtime-env prod-dhf-detail-page">
             {data.saving ? <span className="env-saving">保存中…</span> : null}
+            <div className="div-h searchbar list-searchbar-align prod-dhf-detail-toolbar" style={{ marginBottom: 8 }}>
+                <div className="prod-dhf-product-select">
+                    <ProductVersionSelect
+                        products={products || []}
+                        value={prodId}
+                        allowClear={false}
+                        deferChangeUntilVersionSelect
+                        namePlaceholder={ts("product.name")}
+                        versionPlaceholder={ts("product.full_version")}
+                        onChange={(value?: number) => {
+                            if (!value || Number(value) === Number(prodId)) return;
+                            onProductChange?.(Number(value));
+                        }}
+                    />
+                </div>
+                {!readOnly && (
+                    <Button type="primary" loading={data.saving} disabled={data.loading} onClick={() => saveForm(data.form)}>
+                        {ts("save")}
+                    </Button>
+                )}
+            </div>
             <Spin spinning={data.loading} wrapperClassName="env-scroll">
                 <div className="env-body">
                     <h2 className="env-title">运行环境</h2>

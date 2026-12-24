@@ -9,6 +9,7 @@ import { canWriteProduct } from "../productWrite";
 import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProdDeviceRes";
 import * as ApiProduct from "@/api/ApiProduct";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import ProdDeviceResDetail from "./ProdDeviceResDetail";
 import "../risk_mgmt/RiskMgmtParticipants.less";
 
@@ -39,6 +40,7 @@ export default () => {
         targetRow: {} as any,
         dlgType: null as string | null,
         expandedKeys: [] as number[],
+        selectedRowKeys: [] as any[],
     });
 
     const loadSaved = (products: any[]) => {
@@ -141,6 +143,19 @@ export default () => {
         });
     };
 
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: ({ id }) => Api.delete_prod_device_res({ prod_id: id }),
+        cOk: Api.C_OK,
+        getRowLabel: (row) => [row?.name, row?.full_version].filter(Boolean).join(" "),
+        onRefresh: () => {
+            dispatch({ expandedKeys: [] });
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
+        },
+    });
+
     useEffect(() => {
         doSearch({}, data.pageIndex, data.pageSize);
     }, []);
@@ -240,15 +255,21 @@ export default () => {
                     </Row>
                 </Form>
                 {canWrite ? (
-                <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
-                    {ts("add")}
-                </Button>
+                <Space>
+                    <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
+                        {ts("add")}
+                    </Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>
+                        {ts("batch_delete")}
+                    </Button>
+                </Space>
                 ) : null}
             </div>
             <Table
                 className="expand risk-part-list-table"
                 columns={columns}
                 rowKey={(item: any) => item.id}
+                rowSelection={canWrite ? getDocTableRowSelection(data, dispatch) : undefined}
                 dataSource={data.rows}
                 loading={data.loading}
                 pagination={{

@@ -14,11 +14,13 @@ import * as ApiProduct from "@/api/ApiProduct";
 import "./ProjectTimeline.less";
 import "../prod_risk/ProdDhfDetail.less";
 
-export default ({ prodId: prodIdProp, readOnly: readOnlyProp, embedded, onChanged }: {
+export default ({ prodId: prodIdProp, readOnly: readOnlyProp, embedded, onChanged, products: productsProp, onProductChange }: {
     prodId?: number;
     readOnly?: boolean;
     embedded?: boolean;
     onChanged?: () => void;
+    products?: any[];
+    onProductChange?: (prodId: number) => void;
 } = {}) => {
     const { t: ts } = useTranslation();
     const navigate = useNavigate();
@@ -415,6 +417,22 @@ export default ({ prodId: prodIdProp, readOnly: readOnlyProp, embedded, onChange
                 </Space>
                 )}
                 <div className="div-h hspace">
+                    {embedded && (
+                        <div className="prod-dhf-product-select">
+                            <ProductVersionSelect
+                                products={productsProp || []}
+                                value={prodId}
+                                allowClear={false}
+                                deferChangeUntilVersionSelect
+                                namePlaceholder={ts("product.name")}
+                                versionPlaceholder={ts("product.full_version")}
+                                onChange={(value?: number) => {
+                                    if (!value || Number(value) === Number(prodId)) return;
+                                    onProductChange?.(Number(value));
+                                }}
+                            />
+                        </div>
+                    )}
                     {!readOnly && (
                         <>
                             <Button type="primary" icon={<PlusOutlined />} onClick={() => addRow("date")}>

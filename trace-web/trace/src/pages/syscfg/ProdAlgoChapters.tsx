@@ -10,6 +10,7 @@ import ProductVersionSelect from "@/common/ProductVersionSelect";
 import * as Api from "@/api/ApiProdAlgoChapter";
 import * as ApiModule from "@/api/ApiProdAlgoModule";
 import * as ApiProduct from "@/api/ApiProduct";
+import { createDocBatchDelete, getDocTableRowSelection } from "../doc_shared/docBatchDelete";
 import ProdAlgoChapterDetail from "./ProdAlgoChapterDetail";
 import "../risk_mgmt/RiskMgmtParticipants.less";
 
@@ -75,6 +76,7 @@ export default () => {
         targetRow: {} as any,
         dlgType: null as string | null,
         expandedKeys: [] as number[],
+        selectedRowKeys: [] as any[],
     });
 
     const loadCounts = () => {
@@ -156,41 +158,54 @@ export default () => {
         });
     };
 
+    const deleteProductAlgo = async ({ id }: { id: number | string }) => {
+        const [chRes, moRes]: any[] = await Promise.all([
+            Api.list_prod_algo_chapter({ prod_id: id, page_index: 0, page_size: 10000 }),
+            ApiModule.list_prod_algo_module({ prod_id: id, page_index: 0, page_size: 10000 }),
+        ]);
+        if (chRes.code !== Api.C_OK) return chRes;
+        if (moRes.code !== ApiModule.C_OK) return moRes;
+        const chIds = ((chRes && chRes.data && chRes.data.rows) || []).map((r: any) => r.id).filter(Boolean);
+        const moIds = ((moRes && moRes.data && moRes.data.rows) || []).map((r: any) => r.id).filter(Boolean);
+        const jobs: Promise<any>[] = [];
+        if (chIds.length) jobs.push(Api.delete_prod_algo_chapters({ id: chIds.join(",") }));
+        if (moIds.length) jobs.push(ApiModule.delete_prod_algo_modules({ id: moIds.join(",") }));
+        if (!jobs.length) return { code: Api.C_OK };
+        const results = await Promise.all(jobs);
+        return results.find((del) => del.code !== Api.C_OK) || { code: Api.C_OK };
+    };
+
     const doDelete = () => {
         const row = data.targetRow || {};
         if (!row.id) return;
         dispatch({ loading: true });
-        Promise.all([
-            Api.list_prod_algo_chapter({ prod_id: row.id, page_index: 0, page_size: 10000 }),
-            ApiModule.list_prod_algo_module({ prod_id: row.id, page_index: 0, page_size: 10000 }),
-        ]).then(([chRes, moRes]: any[]) => {
-            const chIds = ((chRes && chRes.data && chRes.data.rows) || []).map((r: any) => r.id).filter(Boolean);
-            const moIds = ((moRes && moRes.data && moRes.data.rows) || []).map((r: any) => r.id).filter(Boolean);
-            const finish = () => {
+        deleteProductAlgo({ id: row.id }).then((del: any) => {
+            if (del.code === Api.C_OK) {
                 dispatch({ loading: false, dlgType: null, expandedKeys: (data.expandedKeys || []).filter((id: number) => id !== row.id) });
                 message.success(ts("save_success"));
                 doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
-            };
-            const jobs: Promise<any>[] = [];
-            if (chIds.length) jobs.push(Api.delete_prod_algo_chapters({ id: chIds.join(",") }));
-            if (moIds.length) jobs.push(ApiModule.delete_prod_algo_modules({ id: moIds.join(",") }));
-            if (!jobs.length) {
-                finish();
-                return;
+            } else {
+                dispatch({ loading: false });
+                message.error(del.msg);
             }
-            Promise.all(jobs).then((results: any[]) => {
-                const failed = results.find((del) => del.code !== Api.C_OK);
-                if (!failed) finish();
-                else {
-                    dispatch({ loading: false });
-                    message.error(failed.msg);
-                }
-            });
         }).catch(() => {
             dispatch({ loading: false });
             message.error("删除失败");
         });
     };
+
+    const doBatchDelete = createDocBatchDelete({
+        ts,
+        dispatch,
+        data,
+        deleteFn: deleteProductAlgo,
+        cOk: Api.C_OK,
+        getRowLabel: (row) => [row?.name, row?.full_version].filter(Boolean).join(" "),
+        onRefresh: () => {
+            dispatch({ expandedKeys: [] });
+            doSearch({ product_id: data.filterProductId, product_name: data.filterProductName }, data.pageIndex, data.pageSize);
+        },
+    });
 
     useEffect(() => {
         doSearch({}, data.pageIndex, data.pageSize);
@@ -292,15 +307,21 @@ export default () => {
                     </Row>
                 </Form>
                 {canWrite ? (
-                <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
-                    {ts("add")}
-                </Button>
+                <Space>
+                    <Button type="primary" onClick={() => { addForm.resetFields(); dispatch({ dlgType: DlgTypes.add, addProductId: undefined }); }}>
+                        {ts("add")}
+                    </Button>
+                    <Button disabled={!(data.selectedRowKeys || []).length} danger onClick={doBatchDelete}>
+                        {ts("batch_delete")}
+                    </Button>
+                </Space>
                 ) : null}
             </div>
             <Table
                 className="expand risk-part-list-table"
                 columns={columns}
                 rowKey={(item: any) => item.id}
+                rowSelection={canWrite ? getDocTableRowSelection(data, dispatch) : undefined}
                 dataSource={data.rows}
                 loading={data.loading}
                 pagination={{
