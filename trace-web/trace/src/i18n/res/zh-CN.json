@@ -107,6 +107,8 @@
         "prod_comparison": "内容对比",
         "doc_comparison": "文档内容比对",
         "doc_integrate_export": "整合导出",
+        "doc_one_click_import": "一键导入",
+        "doc_file_check": "文件完整性校验",
         "doc_one_click_print": "一键打印",
         "doc_export_records": "导出记录",
         "doc_print_records": "打印记录",

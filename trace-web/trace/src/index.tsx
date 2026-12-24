@@ -55,6 +55,8 @@ import ProdTraces from "./pages/overview/ProdTraces";
 import DocComparison from "./pages/overview/DocComparison";
 import DocIntegrateExport from "./pages/overview/DocIntegrateExport";
 import DocOneClickPrint from "./pages/overview/DocOneClickPrint";
+import DocOneClickImport from "./pages/overview/DocOneClickImport";
+import DocFileCheck from "./pages/overview/DocFileCheck";
 import DocExportRecords from "./pages/overview/DocExportRecords";
 import DocPrintRecords from "./pages/overview/DocPrintRecords";
 import RiskMgmtDocs from "./pages/risk_mgmt/RiskMgmtDocs";
@@ -349,6 +351,8 @@ const router = createRouter([
             {path: "/doc_comparison", element: <DocComparison /> },
             {path: "/doc_integrate_export", element: <DocIntegrateExport /> },
             {path: "/doc_export_records", element: <DocExportRecords /> },
+            {path: "/doc_one_click_import", element: <DocOneClickImport /> },
+            {path: "/doc_file_check", element: <DocFileCheck /> },
             {path: "/doc_one_click_print", element: <DocOneClickPrint /> },
             {path: "/doc_print_records", element: <DocPrintRecords /> },
         ],

@@ -47,6 +47,9 @@ def create_tables():
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS prod_haz ALTER COLUMN situation TYPE VARCHAR(1024)"))
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS rcm ALTER COLUMN description TYPE VARCHAR(1024)"))
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS cst ALTER COLUMN harm TYPE VARCHAR(1024)"))
+                # 一键导入记录保存每份文件的结果和原因。
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS doc_import_record ADD COLUMN IF NOT EXISTS result_detail TEXT"))
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS doc_import_record ADD COLUMN IF NOT EXISTS folder_name VARCHAR(256)"))
                 sql_ctx.db.session.commit()
             Base.metadata.create_all(bind=engine)
 

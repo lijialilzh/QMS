@@ -107,6 +107,8 @@
         "prod_comparison": "Content Comparison",
         "doc_comparison": "Document Content Comparison",
         "doc_integrate_export": "Integrate Export",
+        "doc_one_click_import": "One-click Import",
+        "doc_file_check": "File Completeness Check",
         "doc_one_click_print": "One-click Print",
         "doc_export_records": "Export Records",
         "doc_print_records": "Print Records",

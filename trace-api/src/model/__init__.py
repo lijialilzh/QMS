@@ -180,4 +180,4 @@ from .ecr import Ecr  # noqa: E402,F401
 from .print_service_cfg import PrintServiceCfg  # noqa: E402,F401
 
 # 文档导出/打印记录。
-from .doc_record import DocExportRecord, DocPrintRecord  # noqa: E402,F401
+from .doc_record import DocExportRecord, DocPrintRecord, DocImportRecord  # noqa: E402,F401

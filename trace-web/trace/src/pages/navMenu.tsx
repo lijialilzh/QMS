@@ -566,6 +566,16 @@ export function buildAppMenus(ts: (key: string) => string, ctx: MenuCtx = {}): N
                     ],
                 },
                 {
+                    key: "/doc_one_click_import",
+                    label: ts("menu.doc_one_click_import"),
+                    perm: "product_view",
+                },
+                {
+                    key: "/doc_file_check",
+                    label: ts("menu.doc_file_check"),
+                    perm: "product_view",
+                },
+                {
                     key: "doc_one_click_print",
                     label: ts("menu.doc_one_click_print"),
                     children: [

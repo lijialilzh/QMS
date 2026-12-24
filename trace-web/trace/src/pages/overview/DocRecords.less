@@ -15,6 +15,10 @@
     margin-bottom: 8px;
 }
 
+.doc-file-check-toolbar {
+    margin-bottom: 12px;
+}
+
 .doc-records-body .ant-table-wrapper {
     height: auto;
 }
@@ -31,4 +35,28 @@
 .doc-records-body .ant-table {
     flex: none;
     overflow: visible;
+}
+
+/* 弹框挂到 body，需单独覆盖全局 .ant-table-wrapper { height: 0 } */
+.doc-one-click-modal .ant-table-wrapper {
+    height: auto !important;
+}
+
+.doc-one-click-modal .ant-spin-nested-loading,
+.doc-one-click-modal .ant-spin-container {
+    height: auto;
+}
+
+.doc-one-click-modal .ant-table {
+    flex: none;
+    overflow: auto;
+    max-height: 420px;
+}
+
+.doc-one-click-modal .ant-table-tbody > tr > td.ant-table-cell {
+    white-space: normal;
+    height: auto !important;
+    line-height: 20px !important;
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
 }
