@@ -12,6 +12,8 @@ from ..model.acc_doc import AccDoc
 from ..model.bug_doc import BugDoc
 from ..model.crr_doc import CrrDoc
 from ..model.cyber_cap_doc import CyberCapDoc
+from ..model.ddcr_doc import DdcrDoc
+from ..model.ddil_doc import DdilDoc
 from ..model.cybersec_doc import CybersecDoc
 from ..model.cybersec_plan_doc import CybersecPlanDoc
 from ..model.data_doc import DataDoc
@@ -74,8 +76,10 @@ NAME_ALIASES = {
 STATIC_DOCS = [
     (PirDoc, "产品立项报告", "产品文件"),
     (PdpDoc, "产品开发计划", "产品文件"),
+    (DdilDoc, "设计开发输入清单", "产品文件"),
     (SrsDoc, "需求规格说明", "产品文件"),
     (AccDoc, "产品验收记录", "产品文件"),
+    (DdcrDoc, "设计开发确认报告", "产品文件"),
     (ReleaseNote, "产品发布说明", "产品文件"),
     (VuhDoc, "版本更新历史", "产品文件"),
     (PtrDoc, "产品技术要求", "产品文件"),

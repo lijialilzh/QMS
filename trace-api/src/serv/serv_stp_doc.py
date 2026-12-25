@@ -363,6 +363,9 @@ class Server(object):
         return apply_runtime_to_pdp_content(content, prod_id)
 
     def __autofill(self, content, prod_id, product=None, version="", force=False):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         if product and product.name:

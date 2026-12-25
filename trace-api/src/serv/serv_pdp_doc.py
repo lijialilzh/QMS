@@ -200,6 +200,9 @@ class Server(object):
 
     def __autofill_for_export(self, content, obj: PdpDocObj):
         """导出时按产品/时间线/参与人员实时填充，保证导出与「新增/编辑」一致（仅填空、不覆盖已填）。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         sections = (content or {}).get("sections") or []
         prod_id = obj.product_id
         if not prod_id:

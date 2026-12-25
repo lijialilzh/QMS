@@ -323,6 +323,9 @@ class Server(object):
 
     def __autofill(self, content, prod_id, product=None, force=False, sync_assets=True):
         """sync_assets=False：不改资产表（保存时用，避免冲掉用户编辑的设备信息）。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         # 资产编码/检查表：从「开发设备清单」中品牌=组装机/Apple 的设备自动获取（用途含「共用」=服务器表，否则开发机表）

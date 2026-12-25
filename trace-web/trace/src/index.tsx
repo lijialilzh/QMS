@@ -121,6 +121,10 @@ import PtrDocs from "./pages/ptr/PtrDocs";
 import PtrDocDetail from "./pages/ptr/PtrDocDetail";
 import AccDocs from "./pages/acc/AccDocs";
 import AccDocDetail from "./pages/acc/AccDocDetail";
+import DdcrDocs from "./pages/ddcr/DdcrDocs";
+import DdcrDocDetail from "./pages/ddcr/DdcrDocDetail";
+import DdilDocs from "./pages/ddil/DdilDocs";
+import DdilDocDetail from "./pages/ddil/DdilDocDetail";
 import NsmpDocs from "./pages/nsmp/NsmpDocs";
 import NsmpDocDetail from "./pages/nsmp/NsmpDocDetail";
 import RmpDocs from "./pages/rmp/RmpDocs";
@@ -313,6 +317,12 @@ const router = createRouter([
             { path: "/data_docs/:type/view/:id", element: <DataDocPage /> },
             { path: "/data_stats", element: <DataStats /> },
             { path: "/data_check", element: <DataCheck /> },
+            { path: "/ddcr_docs", element: <DdcrDocs /> },
+            { path: "/ddcr_docs/edit/:id", element: <DdcrDocDetail /> },
+            { path: "/ddcr_docs/view/:id", element: <DdcrDocDetail /> },
+            { path: "/ddil_docs", element: <DdilDocs /> },
+            { path: "/ddil_docs/edit/:id", element: <DdilDocDetail /> },
+            { path: "/ddil_docs/view/:id", element: <DdilDocDetail /> },
             { path: "/vuh_docs", element: <VuhDocs /> },
             { path: "/vuh_docs/edit/:id", element: <VuhDocDetail /> },
             { path: "/vuh_docs/view/:id", element: <VuhDocDetail /> },

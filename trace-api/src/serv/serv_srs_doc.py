@@ -3821,6 +3821,9 @@ class Server(object):
 
     def __autofill_tree_cover_revision(self, tree, prod_id, version, force=False):
         """封面/文件修订记录自动获取：日期取自时间线，签署人取自参与人员+签名库（参考自研软件研究报告/安装维护手册）。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return tree
         if not tree:
             return tree
         rev_date = serv_review_util.cover_date(prod_id, "srs", version) if prod_id else ""
@@ -3978,8 +3981,10 @@ class Server(object):
         #         for node in nodes:
         #             node.rcm_codes = rcms
         if with_tree and tree and row.product_id:
-            tree = self.__autofill_tree_cover_revision(tree, row.product_id, row.version, force=True)
-            tree = apply_runtime_to_srs_tree(tree, get_runtime_payload(row.product_id))
+            from .serv_archive import archive_active
+            if not archive_active():
+                tree = self.__autofill_tree_cover_revision(tree, row.product_id, row.version, force=True)
+                tree = apply_runtime_to_srs_tree(tree, get_runtime_payload(row.product_id))
         doc_data = row.dict()
         if not (doc_data.get("file_no") or "").strip():
             doc_data["file_no"] = serv_review_util.resolve_doc_file_no(row.product_id, row.file_no, row.version, "srs") or doc_data.get("file_no")

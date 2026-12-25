@@ -520,9 +520,11 @@ class Server(object):
         obj = CybersecDocObj(**row.dict())
         obj.content = self.__normalize_content(obj.content)
         _pid = product.id if product else row.product_id
-        obj.content = self.__autofill_front_matter(obj.content, _pid, row.version)
-        obj.content = self.__autofill_stage_activity(obj.content, _pid)
-        obj.content = self.__autofill_product_info(obj.content, _pid)
+        from .serv_archive import archive_active
+        if not archive_active():
+            obj.content = self.__autofill_front_matter(obj.content, _pid, row.version)
+            obj.content = self.__autofill_stage_activity(obj.content, _pid)
+            obj.content = self.__autofill_product_info(obj.content, _pid)
         if product:
             obj.product_name = product.name
             obj.product_version = product.full_version

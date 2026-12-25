@@ -598,6 +598,9 @@ class Server(object):
             walk(section)
 
     def __autofill(self, content, prod_id, product=None, version="", force=False):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         self.__clear_dist_images(content)

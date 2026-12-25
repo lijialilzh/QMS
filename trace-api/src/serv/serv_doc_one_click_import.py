@@ -35,12 +35,14 @@ from ..obj import Resp
 from ..utils.i18n import ts
 from ..utils.sql_ctx import db
 from .serv_utils.word_section_import import fill_sections_from_docx
+from .serv_archive import mark as archive_mark, reset_importing, set_importing
 
 logger = logging.getLogger(__name__)
 
 WORD_EXTS = {".doc", ".docx"}
 EXCEL_EXTS = {".xls", ".xlsx", ".xlsm", ".csv"}
 DELETED_SRS_VERSION_PREFIX = "__deleted_srs__"
+FAIL_FILE_ROOT = os.path.join("data.trace_import", "fail")
 
 PREREQS = [
     ("时间逻辑线", ProjectTimelineRow, "prod_id"),
@@ -84,6 +86,17 @@ def _stem(filename):
 
 def _norm(text):
     return re.sub(r"\s+", "", str(text or ""))
+
+
+def _fail_dir(record_id):
+    return os.path.join(FAIL_FILE_ROOT, str(int(record_id or 0)))
+
+
+def _fail_path(record_id, filename):
+    name = _base_name(filename)
+    if not name or name in (".", ".."):
+        return ""
+    return os.path.join(_fail_dir(record_id), name)
 
 
 def _version_of(filename):
@@ -396,6 +409,85 @@ def _word_tables_and_paras(data):
     return tables, paras, docx
 
 
+def _md5_part(filename):
+    stem = _norm(_stem(filename))
+    if "MD5值附件" in stem:
+        return "attachment"
+    if "MD5值" in stem and "评审记录" in stem:
+        return "review"
+    return ""
+
+
+def _str_compat(filename):
+    stem = _norm(_stem(filename))
+    return "软件测试报告" in stem and "兼容性测试" in stem
+
+
+def _word_blocks(data):
+    docx = Document(BytesIO(data))
+    blocks = []
+    for child in docx.element.body.iterchildren():
+        tag = str(child.tag).lower()
+        if tag.endswith("}p"):
+            text = _cell_text(Paragraph(child, docx._body).text)
+            if text:
+                blocks.append(("p", text))
+        elif tag.endswith("}tbl"):
+            rows = []
+            table = DocxTable(child, docx._body)
+            for row in table.rows:
+                values = []
+                prev = None
+                for cell in row.cells:
+                    tc = cell._tc
+                    if prev is not None and tc is prev:
+                        values.append("")
+                    else:
+                        values.append(_cell_text(cell.text))
+                    prev = tc
+                if any(values):
+                    rows.append(values)
+            if rows:
+                blocks.append(("tbl", rows))
+    return blocks
+
+
+def _attachment_parts(data):
+    parts = {}
+    current = ""
+    for kind, value in _word_blocks(data):
+        if kind == "p":
+            title = _norm(value)
+            hit = ""
+            for token in ("确认安装包信息", "验证获取MD5", "确认产品信息", "概述"):
+                if token in title and len(title) <= 24:
+                    hit = token
+                    break
+            if hit:
+                current = hit
+                parts.setdefault(current, {"body": [], "tables": []})
+                continue
+            if current:
+                parts[current]["body"].append(value)
+        elif current:
+            parts[current]["tables"].append(value)
+    return parts
+
+
+def _review_tables(data):
+    content_tbl = None
+    person_tbl = None
+    for kind, value in _word_blocks(data):
+        if kind != "tbl" or not value:
+            continue
+        head = _norm("".join(value[0]))
+        if "评审内容" in head and content_tbl is None:
+            content_tbl = value
+        elif ("参评" in head or "人员角色" in head or "评审时间" in head) and person_tbl is None:
+            person_tbl = value
+    return content_tbl, person_tbl
+
+
 def _fill_content(content, filename, data, fmt):
     content = copy.deepcopy(content) if isinstance(content, dict) else {}
     if fmt == "docx":
@@ -497,6 +589,10 @@ def _msg(resp, fallback="导入失败"):
     return (getattr(resp, "msg", None) or fallback) if resp is not None else fallback
 
 
+def _as_bool(value):
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _new_id(resp):
     data = getattr(resp, "data", None)
     if data is None:
@@ -523,24 +619,35 @@ class Server(object):
                 missing.append(name)
         return Resp.resp_ok(data={"ready": not missing, "missing": missing})
 
-    def preview(self, product_id: int, filenames):
+    def preview(self, product_id: int, filenames, archive_only=False):
         ready = self.check_prereq(product_id)
         if not _ok(ready):
             return ready
-        if not ready.data.get("ready"):
+        if not _as_bool(archive_only) and not ready.data.get("ready"):
             return Resp.resp_err(msg="请先补齐：" + "、".join(ready.data.get("missing") or []))
         catalog = self._catalog(product_id)
         rows = [self._preview_one(name, catalog) for name in (filenames or [])]
         return Resp.resp_ok(data={"rows": rows})
 
-    async def import_files(self, product_id: int, files, folder_name: str = "", record_id: int = 0):
+    async def import_files(self, product_id: int, files, folder_name: str = "", record_id: int = 0, archive_only=False):
+        archive = _as_bool(archive_only)
+        if record_id:
+            from ..model.doc_record import DocImportRecord
+            rec = db.session.execute(select(DocImportRecord).where(DocImportRecord.id == record_id)).scalars().first()
+            if rec:
+                archive = bool(getattr(rec, "archive_only", 0))
         ready = self.check_prereq(product_id)
         if not _ok(ready):
             return ready
-        if not ready.data.get("ready"):
+        if not archive and not ready.data.get("ready"):
             return Resp.resp_err(msg="请先补齐：" + "、".join(ready.data.get("missing") or []))
         catalog = self._catalog(product_id)
         folder = str(folder_name or "").strip()
+        retry_names = None
+        if record_id:
+            retry_names = self._retry_names(record_id, product_id)
+            if retry_names is None:
+                return Resp.resp_err(msg=ts("msg_obj_null"))
         items = []
         for file in files or []:
             raw_name = getattr(file, "filename", "") or ""
@@ -548,19 +655,62 @@ class Server(object):
                 folder = _folder_from_name(raw_name)
             filename = _base_name(raw_name)
             data = await file.read()
+            if retry_names is not None and filename not in retry_names:
+                continue
             items.append((filename, data))
-        items.sort(key=lambda x: (0 if "需求规格说明" in _stem(x[0]) else 1, x[0]))
+        if record_id and not items:
+            return Resp.resp_err(msg="文件名与失败文件不一致")
+        def _order(name):
+            stem = _norm(_stem(name))
+            if "需求规格说明" in stem:
+                return 0
+            if "软件测试报告" in stem and "兼容性测试" not in stem:
+                return 1
+            if _str_compat(name):
+                return 2
+            if "安装维护手册" in stem and "MD5" not in stem:
+                return 3
+            return 4
+        self._new_imm_ids = set()
+        self._archive = archive
+        items.sort(key=lambda x: (_order(x[0]), x[0]))
+        token = set_importing(archive)
         rows = []
-        for filename, data in items:
-            rows.append(await self._import_one(product_id, filename, data, catalog))
+        try:
+            for filename, data in items:
+                rows.append(await self._import_one(product_id, filename, data, catalog))
+        finally:
+            reset_importing(token)
+            self._archive = False
         if record_id:
             updated = self._update_record(record_id, product_id, rows)
             if not _ok(updated):
                 return updated
             rec_id = record_id
         else:
-            rec_id = self._save_record(product_id, rows, folder)
+            rec_id = self._save_record(product_id, rows, folder, archive)
+        if rec_id:
+            self._sync_fail_files(rec_id, items, rows)
         return Resp.resp_ok(data={"rows": rows, "record_id": rec_id or 0})
+
+    async def retry_saved(self, record_id: int):
+        from ..model.doc_record import DocImportRecord
+        if not record_id:
+            return Resp.resp_err(msg=ts("msg_err_param"))
+        rec = db.session.execute(select(DocImportRecord).where(DocImportRecord.id == record_id)).scalars().first()
+        if not rec:
+            return Resp.resp_err(msg=ts("msg_obj_null"))
+        names = self._retry_names(record_id, rec.product_id) or set()
+        files = []
+        for name in names:
+            path = _fail_path(record_id, name)
+            if not path or not os.path.isfile(path):
+                continue
+            with open(path, "rb") as fh:
+                files.append(MemUpload(name, fh.read()))
+        if not files:
+            return Resp.resp_err(msg="请重新选择文件")
+        return await self.import_files(rec.product_id, files, rec.folder_name or "", record_id, getattr(rec, "archive_only", 0))
 
     def list_import_records(self, page_index: int = 0, page_size: int = 100, product_id: int = 0):
         from ..model.doc_record import DocImportRecord
@@ -578,12 +728,14 @@ class Server(object):
         ).scalars().all()
         from ..obj import Page
         return Resp.resp_ok(data=Page(total=total, rows=[{
-            "id": r.id, "product_name": r.product_name or "", "full_version": r.full_version or "",
+            "id": r.id, "product_id": r.product_id or 0, "product_name": r.product_name or "", "full_version": r.full_version or "",
             "doc_count": r.doc_count or 0, "success_count": r.success_count or 0,
             "skip_count": r.skip_count or 0, "fail_count": r.fail_count or 0,
             "doc_names": r.doc_names or "", "operator": r.operator or "",
             "folder_name": getattr(r, "folder_name", None) or "",
+            "archive_only": int(getattr(r, "archive_only", 0) or 0),
             "result_detail": getattr(r, "result_detail", None) or "",
+            "has_saved_files": self._has_saved_files(r.id),
             "create_time": str(r.create_time or ""),
         } for r in recs], page_index=page_index, page_size=page_size))
 
@@ -596,9 +748,10 @@ class Server(object):
             return Resp.resp_err(msg=ts("msg_obj_null"))
         db.session.delete(rec)
         db.session.commit()
+        self._clear_fail_files(rec_id)
         return Resp.resp_ok()
 
-    def _save_record(self, product_id, rows, folder_name=""):
+    def _save_record(self, product_id, rows, folder_name="", archive_only=False):
         from ..model.doc_record import DocImportRecord
         from ..api import CtxUser
         try:
@@ -622,6 +775,7 @@ class Server(object):
                 fail_count=sum(1 for r in (rows or []) if r.get("status") in ("失败", "未匹配")),
                 doc_names=names[:2048],
                 folder_name=str(folder_name or "")[:256],
+                archive_only=1 if archive_only else 0,
                 result_detail=json.dumps(detail, ensure_ascii=False),
                 operator=op_name,
             )
@@ -632,6 +786,57 @@ class Server(object):
             logger.exception("")
             db.session.rollback()
         return 0
+
+    def _has_saved_files(self, record_id):
+        folder = _fail_dir(record_id)
+        if not os.path.isdir(folder):
+            return False
+        return any(os.path.isfile(os.path.join(folder, name)) for name in os.listdir(folder))
+
+    def _sync_fail_files(self, record_id, items, rows):
+        data_map = {str(name or ""): data for name, data in (items or [])}
+        folder = _fail_dir(record_id)
+        try:
+            os.makedirs(folder, exist_ok=True)
+            for row in rows or []:
+                name = str(row.get("filename") or "")
+                path = _fail_path(record_id, name)
+                if not path:
+                    continue
+                if row.get("status") in ("失败", "未匹配"):
+                    data = data_map.get(name)
+                    if data is None:
+                        continue
+                    with open(path, "wb") as fh:
+                        fh.write(data)
+                elif os.path.isfile(path):
+                    os.remove(path)
+            if os.path.isdir(folder) and not os.listdir(folder):
+                os.rmdir(folder)
+        except Exception:
+            logger.exception("")
+
+    def _clear_fail_files(self, record_id):
+        folder = _fail_dir(record_id)
+        if os.path.isdir(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _retry_names(self, record_id, product_id):
+        from ..model.doc_record import DocImportRecord
+        rec = db.session.execute(select(DocImportRecord).where(DocImportRecord.id == record_id)).scalars().first()
+        if not rec or rec.product_id != product_id:
+            return None
+        try:
+            detail = json.loads(rec.result_detail or "[]")
+        except Exception:
+            detail = []
+        if not isinstance(detail, list):
+            detail = []
+        return {
+            str(item.get("filename") or "")
+            for item in detail
+            if isinstance(item, dict) and item.get("status") in ("失败", "未匹配") and item.get("filename")
+        }
 
     def _update_record(self, record_id, product_id, rows):
         from ..model.doc_record import DocImportRecord
@@ -697,6 +902,8 @@ class Server(object):
             preview.update({"status": "失败", "msg": str(exc) or "导入失败"})
             return preview
         if _ok(resp):
+            if getattr(self, "_archive", False):
+                self._mark_archive(info, resp)
             preview.update({"status": "成功", "msg": ""})
             return preview
         msg = _msg(resp)
@@ -705,6 +912,14 @@ class Server(object):
             return preview
         preview.update({"status": "失败", "msg": msg})
         return preview
+
+    def _mark_archive(self, info, resp):
+        key = (info or {}).get("key") or ""
+        if not key or key == "srs_trace":
+            return
+        doc_id = _new_id(resp)
+        if doc_id:
+            archive_mark(key, doc_id)
 
     def _file_kind(self, filename):
         ext = _ext(filename)
@@ -722,6 +937,8 @@ class Server(object):
     def _match(self, filename, catalog):
         stem = _norm(_stem(filename))
         if not stem:
+            return None
+        if "附：评审记录" in stem or "附:评审记录" in stem:
             return None
         hits = []
         for item in catalog:
@@ -755,7 +972,15 @@ class Server(object):
                 aliases = ["开发环境维护记说明"]
             elif key == "tem_doc":
                 aliases = ["测试环境维护记录说明"]
+            elif key == "imm_doc":
+                aliases = ["MD5值附件", "MD5值-评审记录"]
+            elif title == "设计开发输出评审":
+                aliases = ["评审记录（设计开发输出）", "评审记录(设计开发输出)"]
             items.append({"key": key, "title": title, "format": fmt, "formats": formats, "edit_perm": perm, "group": group, "aliases": aliases})
+        items.append({
+            "key": "srs_trace", "title": "追溯分析", "format": "docx", "formats": ["docx"],
+            "edit_perm": "srs_doc_edit", "group": "test", "aliases": ["软件可追溯性分析报告"],
+        })
         items.extend(self._model_lists(product_id))
         items.extend(self._data_lists(product_id))
         items.extend(self._test_set_lists())
@@ -765,8 +990,10 @@ class Server(object):
         return [
             ("pir_doc", "产品立项报告", "docx", "pir_doc_edit", "product"),
             ("pdp_doc", "产品开发计划", "docx", "pdp_doc_edit", "product"),
+            ("ddil_doc", "设计开发输入清单", "docx", "ddil_doc_edit", "product"),
             ("srs_doc", "需求规格说明", "docx", "srs_doc_edit", "product"),
             ("acc_doc", "产品验收记录", "docx", "acc_doc_edit", "product"),
+            ("ddcr_doc", "设计开发确认报告", "docx", "ddcr_doc_edit", "product"),
             ("release_note", "产品发布说明", "docx", "release_note_edit", "product"),
             ("vuh_doc", "版本更新历史", "docx", "vuh_doc_edit", "product"),
             ("ptr_doc", "产品技术要求", "docx", "ptr_doc_edit", "product"),
@@ -919,6 +1146,18 @@ class Server(object):
             from .serv_test_set import Server as S
             from ..obj.tobj_test_set import TestSetForm
             return await S().add_test_set(TestSetForm(product_id=product_id, stage=info.get("stage")), upload)
+        if key == "srs_trace":
+            return await self._write_trace_ref(product_id)
+        if key == "imm_doc" and _md5_part(filename):
+            return await self._write_imm_md5(product_id, version, filename, data)
+        if key == "str_doc" and _str_compat(filename):
+            return await self._write_str_compat(product_id, version, data)
+        if key == "ddcr_doc":
+            from .serv_ddcr_doc import Server as S
+            return await S().import_ddcr_doc(product_id, version, data)
+        if key == "ddil_doc":
+            from .serv_ddil_doc import Server as S
+            return await S().import_ddil_doc(product_id, version, data)
         if key == "cyber_cap_doc":
             return await self._write_cyber_cap(product_id, version, data)
         if key == "deq_doc" and self._file_kind(filename) == "xlsx":
@@ -989,6 +1228,117 @@ class Server(object):
             return updated
         return added
 
+    async def _write_trace_ref(self, product_id):
+        count = db.session.execute(
+            select(func.count()).select_from(SrsDoc).where(
+                SrsDoc.product_id == product_id,
+                ~SrsDoc.version.like(f"{DELETED_SRS_VERSION_PREFIX}%"),
+            )
+        ).scalar() or 0
+        if count <= 0:
+            return Resp.resp_err(msg="请先导入需求规格说明")
+        return Resp.resp_ok()
+
+    async def _write_str_compat(self, product_id, version, data):
+        from .serv_str_doc import Server as S, DEFAULT_STR_CONTENT
+        from ..model.str_doc import StrDoc
+        from ..obj.tobj_str_doc import StrDocForm
+        row = db.session.execute(
+            select(StrDoc).where(StrDoc.product_id == product_id, StrDoc.version == version)
+        ).scalars().first()
+        if not row:
+            return Resp.resp_err(msg="请先导入软件测试报告")
+        content = copy.deepcopy(row.content) if isinstance(row.content, dict) else {}
+        sections = list(content.get("sections") or [])
+        index = next((i for i, section in enumerate(sections) if isinstance(section, dict) and section.get("ref_type") == "attachment"), None)
+        if index is None:
+            template = next(
+                (section for section in (DEFAULT_STR_CONTENT.get("sections") or []) if section.get("ref_type") == "attachment"),
+                None,
+            )
+            if not template:
+                return Resp.resp_err(msg="表头与模板不符")
+            sections.append(copy.deepcopy(template))
+            index = len(sections) - 1
+        current = sections[index]
+        if current.get("compat_imported"):
+            return Resp.resp_err(msg="数据已存在")
+        before = json.dumps(current, ensure_ascii=False, sort_keys=True)
+        wrapper = {"sections": [copy.deepcopy(current)]}
+        try:
+            docx = Document(BytesIO(data))
+        except Exception:
+            return Resp.resp_err(msg="表头与模板不符")
+        fill_sections_from_docx(wrapper, docx)
+        filled = (wrapper.get("sections") or [None])[0]
+        if not isinstance(filled, dict):
+            return Resp.resp_err(msg="表头与模板不符")
+        filled["ref_type"] = "attachment"
+        filled["title"] = current.get("title") or "兼容性测试报告"
+        filled["compat_imported"] = True
+        after = json.dumps({k: v for k, v in filled.items() if k != "compat_imported"}, ensure_ascii=False, sort_keys=True)
+        if after == before:
+            return Resp.resp_err(msg="表头与模板不符")
+        sections[index] = filled
+        content["sections"] = sections
+        updated = await S().update_str_doc(StrDocForm(id=row.id, content=content))
+        if not _ok(updated):
+            return updated
+        return Resp.resp_ok()
+
+    async def _write_imm_md5(self, product_id, version, filename, data):
+        from .serv_imm_doc import Server as S
+        from ..model.imm_doc import ImmDoc
+        from ..obj.tobj_imm_doc import ImmDocForm
+        row = db.session.execute(
+            select(ImmDoc).where(ImmDoc.product_id == product_id, ImmDoc.version == version)
+        ).scalars().first()
+        if not row:
+            return Resp.resp_err(msg="请先导入安装维护手册")
+        if row.id not in getattr(self, "_new_imm_ids", set()):
+            return Resp.resp_err(msg="数据已存在")
+        content = copy.deepcopy(row.content) if isinstance(row.content, dict) else {}
+        part = _md5_part(filename)
+        if part == "attachment":
+            parts = _attachment_parts(data)
+            if not parts:
+                return Resp.resp_err(msg="表头与模板不符")
+            for section in content.get("sections") or []:
+                if section.get("ref_type") != "md5_attachment":
+                    continue
+                for child in section.get("children") or []:
+                    title = _norm(child.get("title"))
+                    hit = next((token for token in ("确认安装包信息", "验证获取MD5", "确认产品信息", "概述") if token in title), "")
+                    got = parts.get(hit) or {}
+                    if got.get("body"):
+                        child["body"] = "\n".join(got["body"])
+                    if got.get("tables"):
+                        child["tables"] = got["tables"]
+        else:
+            content_tbl, person_tbl = _review_tables(data)
+            if not content_tbl:
+                return Resp.resp_err(msg="表头与模板不符")
+            for section in content.get("sections") or []:
+                if section.get("ref_type") != "md5_review":
+                    continue
+                tables = list(section.get("tables") or [])
+                if tables:
+                    tables[0] = content_tbl
+                else:
+                    tables.append(content_tbl)
+                if person_tbl:
+                    if len(tables) > 1:
+                        tables[1] = person_tbl
+                    else:
+                        tables.append(person_tbl)
+                section["tables"] = tables
+                section["title"] = "附件一 评审结论"
+                section["body"] = ""
+        updated = await S().update_imm_doc(ImmDocForm(id=row.id, content=content))
+        if not _ok(updated):
+            return updated
+        return Resp.resp_ok()
+
     async def _add_and_fill(self, product_id, version, info, filename, data):
         spec = self._writer(info)
         if not spec:
@@ -1008,6 +1358,8 @@ class Server(object):
         updated = await _call(getattr(server, update_name), form_cls(id=doc_id, content=content))
         if not _ok(updated):
             return updated
+        if info.get("key") == "imm_doc" and not _md5_part(filename):
+            self._new_imm_ids.add(doc_id)
         return added
 
     def _writer(self, info):

@@ -10,6 +10,7 @@ from ..utils.sql_ctx import db
 from ..utils.i18n import ts
 from ..obj import Resp
 from . import msg_err_db
+from .serv_archive import archive_active
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,8 @@ def _row_payload(row: ProdRuntimeEnv):
 
 def get_runtime_payload(prod_id):
     """供其它文档自动获取：字段 + tables（无记录时用模板默认值）。"""
+    if archive_active():
+        return {"tables": []}
     data = dict(DEFAULT_RUNTIME_ENV)
     data["tables"] = default_tables(data)
     if not prod_id:
@@ -329,6 +332,8 @@ def apply_runtime_to_pdp_content(content, prod_id):
     - 同步已有 table_captions / table_titles；架构说明只改已有正文首行。
     - 父节点多表时规范化正文为「N）标题 + {{TBL}}」交错（测试设备除外）。
     """
+    if archive_active():
+        return content
     if not isinstance(content, dict):
         return content
     payload = get_runtime_payload(prod_id)
@@ -545,6 +550,8 @@ def _hld_table_holder(node):
 
 def apply_runtime_to_hld_tree(nodes, prod_id):
     """打开/导出概要设计时，用产品运行环境覆盖「2.3 运行环境」。"""
+    if archive_active():
+        return nodes
     if not prod_id:
         return nodes
     node = find_srs_runtime_node(nodes)
@@ -587,6 +594,8 @@ def apply_runtime_to_srs_tree(nodes, payload):
     并清掉父章上的表，避免 2.4 与 2.4.1–2.4.4 各显示一遍。
     没有可匹配的子章时，各表仍挂在 2.4 正文上。
     """
+    if archive_active():
+        return nodes
     node = find_srs_runtime_node(nodes)
     if not node or not payload:
         return nodes

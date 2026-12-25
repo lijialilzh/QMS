@@ -31,6 +31,7 @@ class DocImportRecord(Model):
     fail_count = Column(Integer, comment="失败数")
     doc_names = Column(String(2048), comment="导入的文件名列表，逗号分隔")
     folder_name = Column(String(256), comment="本次选择的文件夹名")
+    archive_only = Column(Integer, comment="是否历史留档")
     result_detail = Column(Text, comment="每份文件的结果和原因，JSON")
     operator = Column(String(64), comment="操作人")
 

@@ -605,6 +605,9 @@ class Server(object):
                     tbl[6][6] = tbl[6][7] = test_date
 
     def __autofill(self, content, prod_id, product=None, version="", force=False, model: str = None):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         if product and product.name:

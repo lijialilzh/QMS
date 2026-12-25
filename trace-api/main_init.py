@@ -50,6 +50,7 @@ def create_tables():
                 # 一键导入记录保存每份文件的结果和原因。
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS doc_import_record ADD COLUMN IF NOT EXISTS result_detail TEXT"))
                 sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS doc_import_record ADD COLUMN IF NOT EXISTS folder_name VARCHAR(256)"))
+                sql_ctx.db.session.execute(expression.text("ALTER TABLE IF EXISTS doc_import_record ADD COLUMN IF NOT EXISTS archive_only INTEGER DEFAULT 0"))
                 sql_ctx.db.session.commit()
             Base.metadata.create_all(bind=engine)
 

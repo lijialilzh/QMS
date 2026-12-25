@@ -80,6 +80,8 @@
         "research_docs": "Self-developed Software Research Report",
         "nsr_docs": "Self-developed Software Cybersecurity Research Report",
         "acc_docs": "Product Acceptance Records",
+        "ddcr_docs": "Design Development Confirmation Report",
+        "ddil_docs": "Design and Development Input List",
         "nsmp_docs": "Cybersecurity Maintenance Plan",
         "rmp_docs": "Risk Management Plan",
         "srs_manage": "SRS Mgmt",

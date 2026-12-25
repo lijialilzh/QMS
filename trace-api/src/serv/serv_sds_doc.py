@@ -53,6 +53,7 @@ from ..obj.vobj_sds_doc import CompareObj, SdsDocObj
 from ..model.sds_doc import SdsDoc, SdsNode
 from ..obj.tobj_sds_doc import SdsDocForm, SdsNodeForm, SdsTable, SdsExtraTable
 from ..utils.sql_ctx import db
+from .serv_archive import archive_active
 from ..utils.i18n import ts
 from ..utils import get_uuid
 from .serv_utils.tree_util import find_parent
@@ -2018,6 +2019,8 @@ class Server(SdsSrsTraceSyncMixin, object):
 
     def __autofill_tree_cover_revision(self, tree, prod_id, version):
         """封面自动获取：编制人=TPM，审核/批准=研发负责人；日期取时间线。仅填空。"""
+        if archive_active():
+            return tree
         if not tree:
             return tree
         rev_date = serv_review_util.cover_date(prod_id, "sds", version) if prod_id else ""
@@ -2160,6 +2163,8 @@ class Server(SdsSrsTraceSyncMixin, object):
 
     def __autofill_tree_review_persons(self, tree, prod_id, version=None):
         """评审记录人员按职称（人员角色）匹配该产品参与人员，写入姓名和签名。"""
+        if archive_active():
+            return tree
         if not tree or not prod_id:
             return tree
         rev_date = serv_review_util.cover_date(prod_id, "sds", version) or ""

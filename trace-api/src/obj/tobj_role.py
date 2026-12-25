@@ -254,6 +254,14 @@ class Perms(Enum):
     vuh_doc_view = PermForm(code="vuh_doc_view", name="查看", p_code=vuh_doc.code)
     vuh_doc_edit = PermForm(code="vuh_doc_edit", name="编辑", p_code=vuh_doc.code)
 
+    ddcr_doc = PermForm(code="ddcr_doc", name="产品文件管理/设计开发确认报告")
+    ddcr_doc_view = PermForm(code="ddcr_doc_view", name="查看", p_code=ddcr_doc.code)
+    ddcr_doc_edit = PermForm(code="ddcr_doc_edit", name="编辑", p_code=ddcr_doc.code)
+
+    ddil_doc = PermForm(code="ddil_doc", name="产品文件管理/设计开发输入清单")
+    ddil_doc_view = PermForm(code="ddil_doc_view", name="查看", p_code=ddil_doc.code)
+    ddil_doc_edit = PermForm(code="ddil_doc_edit", name="编辑", p_code=ddil_doc.code)
+
     ptr_doc = PermForm(code="ptr_doc", name="产品文件管理/产品技术要求")
     ptr_doc_view = PermForm(code="ptr_doc_view", name="查看", p_code=ptr_doc.code)
     ptr_doc_edit = PermForm(code="ptr_doc_edit", name="编辑", p_code=ptr_doc.code)
@@ -333,6 +341,8 @@ def get_default_role_perm_codes():
         "acc_doc", "acc_doc_view", "acc_doc_edit",
         "release_note", "release_note_view", "release_note_edit",
         "vuh_doc", "vuh_doc_view", "vuh_doc_edit",
+        "ddcr_doc", "ddcr_doc_view", "ddcr_doc_edit",
+        "ddil_doc", "ddil_doc_view", "ddil_doc_edit",
         "ptr_doc", "ptr_doc_view", "ptr_doc_edit",
         "research_doc", "research_doc_view", "research_doc_edit",
         "rmp_doc", "rmp_doc_view", "rmp_doc_edit",

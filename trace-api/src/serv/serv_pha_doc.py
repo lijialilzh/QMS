@@ -352,6 +352,9 @@ class Server(object):
             self.__fill_node(child, info)
 
     def __autofill_for_export(self, content, obj: PhaDocObj):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         sections = (content or {}).get("sections") or []
         if not obj.product_id:
             return content
@@ -442,15 +445,17 @@ class Server(object):
     def __to_obj(self, row: PhaDoc, product: Product = None):
         obj = PhaDocObj(**row.dict())
         obj.content = self.__normalize_content(obj.content)
-        _ensure_review_once(obj.content, row.product_id, row.version)
-        serv_review_util.fill_cover_signers(
-            obj.content, serv_review_util.cover_signers(row.product_id, "pha") if row.product_id else {}
-        )
-        _keep_review_last(obj.content)
-        if row.product_id:
-            names = serv_review_util.cover_signer_names(row.product_id, "pha")
-            for section in (obj.content.get("sections") or []):
-                self.__fill_revision_names(section, names)
+        from .serv_archive import archive_active
+        if not archive_active():
+            _ensure_review_once(obj.content, row.product_id, row.version)
+            serv_review_util.fill_cover_signers(
+                obj.content, serv_review_util.cover_signers(row.product_id, "pha") if row.product_id else {}
+            )
+            _keep_review_last(obj.content)
+            if row.product_id:
+                names = serv_review_util.cover_signer_names(row.product_id, "pha")
+                for section in (obj.content.get("sections") or []):
+                    self.__fill_revision_names(section, names)
         if product:
             obj.product_name = product.name
             obj.product_version = product.full_version

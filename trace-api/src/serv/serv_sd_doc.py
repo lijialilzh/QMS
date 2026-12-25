@@ -274,6 +274,9 @@ class Server(object):
         """导出时按产品/时间线/参与人员实时填充。
         force=False（默认）：仅填空，不覆盖已填。
         force=True（切换产品）：强制覆盖时间/参与人员/里程碑/修订/封面，无数据则置空。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         sections = (content or {}).get("sections") or []
         prod_id = obj.product_id
         if not prod_id:

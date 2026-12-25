@@ -834,7 +834,8 @@ class Server(object):
     async def __to_obj(self, row: NsrDoc, product: Product = None, with_autofill=True):
         obj = NsrDocObj(**row.dict())
         content = self.__normalize_content(obj.content)
-        if with_autofill:
+        from .serv_archive import archive_active
+        if with_autofill and not archive_active():
             auto = await self.__collect_autofill(row.product_id)
             content = self.__apply_autofill(content, auto)
             if row.product_id:

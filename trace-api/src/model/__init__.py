@@ -16,6 +16,11 @@ class Model(Base):
     update_time = Column(DateTime, default=datetime.now)
 
     def dict(self, include_keys: set= None, exclude_null=True):
+        try:
+            from ..serv.serv_archive import note_row
+            note_row(self)
+        except Exception:
+            pass
         result = dict()
         for col in self.__table__.columns:
             if include_keys and col.name not in include_keys:
@@ -181,3 +186,12 @@ from .print_service_cfg import PrintServiceCfg  # noqa: E402,F401
 
 # 文档导出/打印记录。
 from .doc_record import DocExportRecord, DocPrintRecord, DocImportRecord  # noqa: E402,F401
+
+# 设计开发确认报告。详见 docs/function_docs/109_设计开发确认报告.md。
+from .ddcr_doc import DdcrDoc  # noqa: E402,F401
+
+# 设计开发输入清单。详见 docs/function_docs/110_设计开发输入清单.md。
+from .ddil_doc import DdilDoc  # noqa: E402,F401
+
+# 一键导入历史留档标记。详见 docs/function_docs/107_一键导入.md。
+from .doc_archive_mark import DocArchiveMark  # noqa: E402,F401

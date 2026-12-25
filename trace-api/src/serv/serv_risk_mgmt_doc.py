@@ -900,7 +900,8 @@ class Server(object):
     def __to_obj(self, row: RiskMgmtDoc, product: Product = None, with_autofill=True):
         obj = RiskMgmtDocObj(**row.dict())
         obj.content = self.__normalize_content(obj.content)
-        if with_autofill:
+        from .serv_archive import archive_active
+        if with_autofill and not archive_active():
             serv_review_util.ensure_review(
                 obj.content, "risk",
                 serv_review_util.review_date(row.product_id, serv_review_util.REVIEW_DEFS["risk"]["name_keywords"], version=row.version) if row.product_id else "",

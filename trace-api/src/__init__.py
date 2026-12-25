@@ -26,7 +26,7 @@ from .api import web_auth, web_session, api_user, api_role, api_project, api_haz
     api_crr_doc, api_dem_doc, api_deq_doc, api_scm_doc, api_scs_doc, api_dat_doc, api_stp_doc, api_utp_doc, \
     api_utp_record_doc, api_utr_doc, api_str_doc, api_bug_doc, api_teq_doc, api_tem_doc, api_imm_doc, api_hld_doc, api_ftr_doc, api_ftr_record_doc, api_train_record_doc, api_person_sign, \
     api_doc_integrate, api_print_cfg, api_doc_compare, api_doc_one_click_import, api_doc_file_check, \
-    api_cybersec_plan_doc, api_qa_doc, api_ecr
+    api_cybersec_plan_doc, api_qa_doc, api_ecr, api_ddcr_doc, api_ddil_doc
 from .utils import read_line
 from .utils.i18n import ts
 from .utils.sql_middleware import SQLAlchemyMiddleware
@@ -105,6 +105,8 @@ def create_app():
     main_router.include_router(api_research_doc.router, prefix="/research_doc", tags=["自研软件研究报告"])
     main_router.include_router(api_nsr_doc.router, prefix="/nsr_doc", tags=["自研软件网络安全研究报告"])
     main_router.include_router(api_acc_doc.router, prefix="/acc_doc", tags=["产品验收记录"])
+    main_router.include_router(api_ddcr_doc.router, prefix="/ddcr_doc", tags=["设计开发确认报告"])
+    main_router.include_router(api_ddil_doc.router, prefix="/ddil_doc", tags=["设计开发输入清单"])
     main_router.include_router(api_nsmp_doc.router, prefix="/nsmp_doc", tags=["网络安全维护计划"])
     main_router.include_router(api_rmp_doc.router, prefix="/rmp_doc", tags=["风险管理计划"])
     main_router.include_router(api_sd_doc.router, prefix="/sd_doc", tags=["软件开发计划"])

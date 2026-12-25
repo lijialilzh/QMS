@@ -884,6 +884,8 @@ class Server(object):
             return
         from .serv_utils import docx_util
 
+        from .serv_archive import note_id
+        note_id("hld_doc", id or getattr(snapshot, "id", 0))
         if snapshot and snapshot.content:
             doc_obj = snapshot
             file_no = (snapshot.file_no or "").strip()
@@ -902,7 +904,8 @@ class Server(object):
 
         docx = Document()
         export_rev_date = ""
-        if getattr(doc_obj, "product_id", None):
+        from .serv_archive import archive_active
+        if getattr(doc_obj, "product_id", None) and not archive_active():
             export_rev_date = hld_timeline_date(doc_obj.product_id, getattr(doc_obj, "version", None))
         wrote_review = {"ok": False}
         pending_reviews: List[HldNodeForm] = []
@@ -1244,6 +1247,9 @@ class Server(object):
             return "接口设计编号" in names and any(key in names for key in ("功能", "接口名称", "涉及模块"))
 
         def __cover_signers():
+            from .serv_archive import archive_active
+            if archive_active():
+                return "", {}
             rev_date = ""
             signers = {}
             pid = getattr(doc_obj, "product_id", None)
@@ -1366,6 +1372,9 @@ class Server(object):
                 break
 
         def __fill_revision_dates(table):
+            from .serv_archive import archive_active
+            if archive_active():
+                return
             if not table:
                 return
             rows = list(getattr(table, "rows", None) or [])

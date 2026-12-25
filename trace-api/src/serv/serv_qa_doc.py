@@ -241,12 +241,14 @@ class Server(object):
     def __to_obj(self, doc: QaDoc, product: Product) -> QaDocObj:
         data = doc.dict()
         content = copy.deepcopy(doc.content or {})
-        if doc.kind == "output_review":
-            content = ensure_output_review(content, product, doc.version)
-        elif doc.kind in ("inspect_record", "change_close"):
-            content = ensure_word_form(content, product, doc.version, doc.kind)
-        else:
-            content = apply_inspect_autofill(content, product, doc.version, doc.kind)
+        from .serv_archive import archive_active
+        if not archive_active():
+            if doc.kind == "output_review":
+                content = ensure_output_review(content, product, doc.version)
+            elif doc.kind in ("inspect_record", "change_close"):
+                content = ensure_word_form(content, product, doc.version, doc.kind)
+            else:
+                content = apply_inspect_autofill(content, product, doc.version, doc.kind)
         data["content"] = content
         data["kind_name"] = KINDS.get(doc.kind, doc.kind)
         data["product_name"] = product.name

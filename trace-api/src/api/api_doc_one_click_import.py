@@ -24,20 +24,26 @@ async def check_prereq(product_id: int = 0):
 
 @router.post("/preview", summary="预览一键导入匹配结果", response_model=Resp)
 @try_log(perm=Perms.product_view, roles=ROLES_BASE_WRITE)
-async def preview(product_id: int = Form(...), filenames: str = Form("[]")):
+async def preview(product_id: int = Form(...), filenames: str = Form("[]"), archive_only: str = Form("0")):
     try:
         names = json.loads(filenames or "[]")
     except Exception:
         names = []
     if not isinstance(names, list):
         names = []
-    return server.preview(product_id, names)
+    return server.preview(product_id, names, archive_only)
 
 
 @router.post("/import_files", summary="一键导入文件", response_model=Resp)
 @try_log(perm=Perms.product_view, roles=ROLES_BASE_WRITE)
-async def import_files(product_id: int = Form(...), files: List[UploadFile] = File(...), folder_name: str = Form(""), record_id: int = Form(0)):
-    return await server.import_files(product_id, files, folder_name, record_id)
+async def import_files(product_id: int = Form(...), files: List[UploadFile] = File(...), folder_name: str = Form(""), record_id: int = Form(0), archive_only: str = Form("0")):
+    return await server.import_files(product_id, files, folder_name, record_id, archive_only)
+
+
+@router.post("/retry_saved", summary="用已保存失败文件重新导入", response_model=Resp)
+@try_log(perm=Perms.product_view, roles=ROLES_BASE_WRITE)
+async def retry_saved(record_id: int = Form(...)):
+    return await server.retry_saved(record_id)
 
 
 @router.get("/list_import_records", summary="查询一键导入记录", response_model=Resp)

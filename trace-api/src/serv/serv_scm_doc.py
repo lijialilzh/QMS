@@ -258,6 +258,9 @@ class Server(object):
         return content
 
     def __autofill(self, content, prod_id, product=None, version="", force=False):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         # 这些章节内容为固定模板（编号规则/构建配置/发布过程/测试环境），不替换产品名

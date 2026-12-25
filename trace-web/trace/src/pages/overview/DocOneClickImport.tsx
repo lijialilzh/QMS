@@ -1,4 +1,4 @@
-import { Button, Modal, Popconfirm, Space, Table, Tag, Tooltip, Upload, message } from "antd";
+import { Button, Checkbox, Modal, Popconfirm, Space, Table, Tag, Tooltip, Upload, message } from "antd";
 import { useEffect, useRef, useState } from "react";
 import * as ApiProduct from "@/api/ApiProduct";
 import * as ApiImport from "@/api/ApiDocOneClickImport";
@@ -35,11 +35,13 @@ const reasonText = (raw: any, statuses: string[]) => {
         .join("\n");
 };
 
-const fileListText = (row: any) => {
+const fileNames = (row: any) => {
     const detail = parseDetail(row?.result_detail);
-    if (detail.length) return detail.map((r: any) => r.filename || "").filter(Boolean).join("\n");
-    return String(row?.doc_names || "").split("、").filter(Boolean).join("\n");
+    if (detail.length) return detail.map((r: any) => r.filename || "").filter(Boolean);
+    return String(row?.doc_names || "").split("、").filter(Boolean);
 };
+
+const fileListText = (row: any) => fileNames(row).join("\n");
 
 const resultSummary = (row: any) => {
     const detail = parseDetail(row?.result_detail);
@@ -49,6 +51,13 @@ const resultSummary = (row: any) => {
 
 const statusLabel = (v: string) => (v === "跳过" ? "已存在" : v);
 
+const failedNames = (row: any) => {
+    return parseDetail(row?.result_detail)
+        .filter((r: any) => r.status === "失败" || r.status === "未匹配")
+        .map((r: any) => r.filename || "")
+        .filter(Boolean);
+};
+
 const asFile = (item: any): File | null => {
     if (!item) return null;
     if (item.originFileObj) return item.originFileObj;
@@ -56,11 +65,26 @@ const asFile = (item: any): File | null => {
 };
 
 const relPath = (item: any) => String(
-    item?.webkitRelativePath
+    item?.__qmsRel
+    || item?.webkitRelativePath
+    || item?.originFileObj?.__qmsRel
     || item?.originFileObj?.webkitRelativePath
     || item?.relativePath
     || "",
 ).replace(/\\/g, "/");
+
+const rememberRel = (item: any) => {
+    const file = asFile(item);
+    if (!file) return "";
+    const rel = relPath(item) || relPath(file);
+    if (rel) {
+        try { (file as any).__qmsRel = rel; } catch { /* ignore */ }
+        if (item && item !== file) {
+            try { item.__qmsRel = rel; } catch { /* ignore */ }
+        }
+    }
+    return rel;
+};
 
 const folderOf = (item: any) => {
     const parts = relPath(item).split("/").filter(Boolean);
@@ -78,6 +102,8 @@ export default () => {
     const [productId, setProductId] = useState<number | undefined>();
     const [missing, setMissing] = useState<string[]>([]);
     const [ready, setReady] = useState(false);
+    const [archiveOnly, setArchiveOnly] = useState(false);
+    const archiveRef = useRef(false);
     const [files, setFiles] = useState<File[]>([]);
     const [folderName, setFolderName] = useState("");
     const [rows, setRows] = useState<any[]>([]);
@@ -86,11 +112,18 @@ export default () => {
     const [imported, setImported] = useState(false);
     const [recordId, setRecordId] = useState(0);
     const [retrying, setRetrying] = useState("");
+    const [reuploading, setReuploading] = useState(0);
+    const [reuploadKey, setReuploadKey] = useState(0);
     const filesRef = useRef<File[]>([]);
     const folderRef = useRef("");
     const recordRef = useRef(0);
     const pickRef = useRef<any[]>([]);
     const pickTimer = useRef<number>(0);
+    const reuploadRowRef = useRef<any>(null);
+    const reuploadPickRef = useRef<any[]>([]);
+    const reuploadTimer = useRef<number>(0);
+    const reuploadBtnRef = useRef<HTMLButtonElement>(null);
+    const folderInputRef = useRef<HTMLInputElement>(null);
 
     const load = (pid: number = filterProductId || 0) => {
         setLoading(true);
@@ -112,6 +145,8 @@ export default () => {
         setProductId(undefined);
         setMissing([]);
         setReady(false);
+        setArchiveOnly(false);
+        archiveRef.current = false;
         setFiles([]);
         setFolderName("");
         setRows([]);
@@ -156,17 +191,19 @@ export default () => {
             }
             const miss = res.data?.missing || [];
             setMissing(miss);
-            setReady(!!res.data?.ready);
-            if (miss.length) message.warning(`请先补齐：${miss.join("、")}`);
+            setReady(!!res.data?.ready || archiveRef.current);
+            if (miss.length && !archiveRef.current) message.warning(`请先补齐：${miss.join("、")}`);
         }).catch(() => setChecking(false));
     };
 
     const takeFiles = (list: any[]) => {
-        const kept: File[] = [];
-        const seen = new Set<string>();
-        let folder = "";
+        const kept: File[] = [...filesRef.current];
+        const seen = new Set(kept.map((f) => f.name));
+        let folder = folderRef.current || "";
         (list || []).forEach((item) => {
+            rememberRel(item);
             const file = asFile(item);
+            rememberRel(file);
             const name = file?.name || "";
             if (!folder) folder = folderOf(item) || folderOf(file);
             if (!file || !ALLOWED.some((ext) => name.toLowerCase().endsWith(ext)) || seen.has(name)) return;
@@ -184,7 +221,7 @@ export default () => {
             setRows([]);
             return;
         }
-        ApiImport.preview({ product_id: productId, filenames: kept.map((f) => f.name) }).then((res: any) => {
+        ApiImport.preview({ product_id: productId, filenames: kept.map((f) => f.name), archive_only: archiveRef.current }).then((res: any) => {
             if (res.code === ApiImport.C_OK) {
                 const names = new Set(filesRef.current.map((f) => f.name));
                 setRows((res.data?.rows || []).filter((r: any) => names.has(r.filename)));
@@ -201,6 +238,16 @@ export default () => {
         }, 0);
     };
 
+    const onFolderPicked = (event: any) => {
+        const list = Array.from(event?.target?.files || []);
+        list.forEach((file) => rememberRel(file));
+        const folder = folderRef.current || list.map((file) => folderOf(file)).find(Boolean) || "";
+        folderRef.current = folder;
+        setFolderName(folder);
+        takeFiles(list);
+        if (event?.target) event.target.value = "";
+    };
+
     const removeFile = (filename: string) => {
         const next = filesRef.current.filter((f) => f.name !== filename);
         filesRef.current = next;
@@ -213,7 +260,7 @@ export default () => {
             message.warning("请选择产品和完整版本");
             return;
         }
-        if (!ready) {
+        if (!ready && !archiveOnly) {
             message.warning(missing.length ? `请先补齐：${missing.join("、")}` : "请先补齐前置数据");
             return;
         }
@@ -223,7 +270,7 @@ export default () => {
         }
         setImporting(true);
         const folder = folderRef.current || folderName || files.map((f) => folderOf(f)).find(Boolean) || "";
-        ApiImport.import_files({ product_id: productId, files, folder_name: folder }).then((res: any) => {
+        ApiImport.import_files({ product_id: productId, files, folder_name: folder, archive_only: archiveOnly }).then((res: any) => {
             setImporting(false);
             if (res.code === ApiImport.C_OK) {
                 message.success("导入完成");
@@ -250,7 +297,7 @@ export default () => {
         }
         setRetrying(filename);
         const folder = folderRef.current || folderName || folderOf(file) || "";
-        ApiImport.import_files({ product_id: productId, files: [file], folder_name: folder, record_id: recordRef.current || recordId }).then((res: any) => {
+        ApiImport.import_files({ product_id: productId, files: [file], folder_name: folder, record_id: recordRef.current || recordId, archive_only: archiveOnly }).then((res: any) => {
             setRetrying("");
             if (res.code === ApiImport.C_OK) {
                 const next = (res.data?.rows || [])[0];
@@ -264,6 +311,88 @@ export default () => {
                 message.error(res.msg);
             }
         }).catch(() => setRetrying(""));
+    };
+
+    const startReupload = (row: any) => {
+        if (!row?.product_id) {
+            message.warning("请选择产品和完整版本");
+            return;
+        }
+        if (!failedNames(row).length) {
+            message.warning("这条记录没有可重新上传的失败文件");
+            return;
+        }
+        if (row.has_saved_files) {
+            setReuploading(row.id);
+            ApiImport.retry_saved({ record_id: row.id }).then((res: any) => {
+                setReuploading(0);
+                if (res.code === ApiImport.C_OK) {
+                    message.success("重新上传完成");
+                    load();
+                } else {
+                    message.error(res.msg);
+                }
+            }).catch(() => setReuploading(0));
+            return;
+        }
+        message.warning("请重新选择文件");
+        reuploadRowRef.current = row;
+        reuploadPickRef.current = [];
+        reuploadBtnRef.current?.click();
+    };
+
+    const doReupload = (list: any[]) => {
+        const row = reuploadRowRef.current;
+        if (!row?.id || !row?.product_id) {
+            message.warning("请选择产品和完整版本");
+            return;
+        }
+        const allowed = new Set(failedNames(row));
+        const kept: File[] = [];
+        const seen = new Set<string>();
+        let mismatched = false;
+        (list || []).forEach((item) => {
+            const file = asFile(item);
+            const name = file?.name || "";
+            if (!file || !ALLOWED.some((ext) => name.toLowerCase().endsWith(ext)) || seen.has(name)) return;
+            seen.add(name);
+            if (!allowed.has(name)) {
+                mismatched = true;
+                return;
+            }
+            kept.push(file);
+        });
+        if (mismatched) message.warning("文件名与失败文件不一致");
+        if (!kept.length) return;
+        setReuploading(row.id);
+        ApiImport.import_files({
+            product_id: row.product_id,
+            files: kept,
+            folder_name: row.folder_name || "",
+            record_id: row.id,
+            archive_only: !!row.archive_only,
+        }).then((res: any) => {
+            setReuploading(0);
+            setReuploadKey((n) => n + 1);
+            if (res.code === ApiImport.C_OK) {
+                message.success("重新上传完成");
+                load();
+            } else {
+                message.error(res.msg);
+            }
+        }).catch(() => {
+            setReuploading(0);
+            setReuploadKey((n) => n + 1);
+        });
+    };
+
+    const collectReupload = (item: any) => {
+        reuploadPickRef.current.push(item);
+        window.clearTimeout(reuploadTimer.current);
+        reuploadTimer.current = window.setTimeout(() => {
+            doReupload(reuploadPickRef.current);
+            reuploadPickRef.current = [];
+        }, 0);
     };
 
     const columns = [
@@ -300,42 +429,56 @@ export default () => {
             },
         },
         {
-            title: "导入文件", dataIndex: "folder_name", ellipsis: true,
-            render: (folder: string, row: any) => {
-                const text = folder || "";
-                const tip = fileListText(row);
-                return text ? (
-                    <Tooltip title={<span style={{ whiteSpace: "pre-wrap" }}>{tip || text}</span>}>
-                        <span style={{ fontSize: 12, color: "#6b7280", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "inline-block", maxWidth: 300 }}>{text}</span>
+            title: "导入文件", dataIndex: "result_detail", width: 280,
+            onCell: () => ({ className: "doc-import-files-cell" }),
+            render: (_: any, row: any) => {
+                const names = fileNames(row);
+                if (!names.length) return <span style={{ color: "#ccc" }}>-</span>;
+                const shown = names.slice(0, 3);
+                return (
+                    <Tooltip title={<span style={{ whiteSpace: "pre-wrap" }}>{fileListText(row)}</span>}>
+                        <span className="doc-import-folder">
+                            {shown.map((name: string, index: number) => (
+                                <span key={`${index}-${name}`} className="doc-import-folder-line">{name}</span>
+                            ))}
+                            {names.length > 3 ? <span className="doc-import-folder-line">...</span> : null}
+                        </span>
                     </Tooltip>
-                ) : <span style={{ color: "#ccc" }}>-</span>;
+                );
             },
         },
         { title: "操作人", dataIndex: "operator", width: 100 },
-        { title: "导入时间", dataIndex: "create_time" },
+        { title: "导入时间", dataIndex: "create_time", width: 220 },
         ...(canImport ? [{
             title: "操作",
-            width: 80,
+            width: 160,
             render: (_: any, row: any) => (
-                <Popconfirm
-                    title="确认删除这条导入记录吗？删除后不会删除已导入的文档。"
-                    onConfirm={() => {
-                        ApiImport.delete_import_record({ id: row.id }).then((res: any) => {
-                            if (res.code === ApiImport.C_OK) {
-                                message.success("已删除");
-                                load();
-                            } else message.error(res.msg);
-                        });
-                    }}
-                >
-                    <Button type="link" size="small">删除</Button>
-                </Popconfirm>
+                <Space size={0}>
+                    {row.fail_count > 0 && (
+                        <Button type="link" size="small" loading={reuploading === row.id} disabled={!!reuploading} onClick={() => startReupload(row)}>
+                            重新上传
+                        </Button>
+                    )}
+                    <Popconfirm
+                        title="确认删除这条导入记录吗？删除后不会删除已导入的文档。"
+                        onConfirm={() => {
+                            ApiImport.delete_import_record({ id: row.id }).then((res: any) => {
+                                if (res.code === ApiImport.C_OK) {
+                                    message.success("已删除");
+                                    load();
+                                } else message.error(res.msg);
+                            });
+                        }}
+                    >
+                        <Button type="link" size="small">删除</Button>
+                    </Popconfirm>
+                </Space>
             ),
         }] : []),
     ];
 
     return (
-        <div className="page div-v doc-records-page">
+        <div className="page div-v doc-records-page doc-import-page">
             <div className="doc-records-body">
                 <div className="doc-import-toolbar">
                     <div className="doc-import-filter">
@@ -356,7 +499,21 @@ export default () => {
                         {canImport && <Button size="small" type="primary" onClick={openDlg}>一键导入</Button>}
                     </Space>
                 </div>
-                <Table rowKey="id" loading={loading} columns={columns} dataSource={records} pagination={false} size="small" />
+                <Table className="doc-import-records-table" rowKey="id" loading={loading} columns={columns} dataSource={records} pagination={false} size="small" scroll={{ x: 1640 }} />
+                {canImport && (
+                    <Upload
+                        key={reuploadKey}
+                        multiple
+                        showUploadList={false}
+                        accept=".doc,.docx,.xls,.xlsx,.xlsm,.csv"
+                        beforeUpload={(file) => {
+                            collectReupload(file);
+                            return false;
+                        }}
+                    >
+                        <button type="button" ref={reuploadBtnRef} style={{ display: "none" }} />
+                    </Upload>
+                )}
             </div>
             <Modal
                 title="一键导入"
@@ -375,19 +532,42 @@ export default () => {
                         onChange={onProduct}
                         deferChangeUntilVersionSelect
                     />
-                    <Upload
-                        directory
-                        multiple
-                        disabled={!productId || !ready || imported}
-                        showUploadList={false}
-                        beforeUpload={(file) => {
-                            collectFiles(file);
-                            return false;
+                    <Checkbox
+                        checked={archiveOnly}
+                        disabled={!productId || imported}
+                        onChange={(e) => {
+                            const checked = e.target.checked;
+                            setArchiveOnly(checked);
+                            archiveRef.current = checked;
+                            setReady(checked || missing.length === 0);
+                            if (checked && filesRef.current.length && productId) {
+                                ApiImport.preview({ product_id: productId, filenames: filesRef.current.map((f) => f.name), archive_only: true }).then((res: any) => {
+                                    if (res.code === ApiImport.C_OK) {
+                                        const names = new Set(filesRef.current.map((f) => f.name));
+                                        setRows((res.data?.rows || []).filter((r: any) => names.has(r.filename)));
+                                    } else message.error(res.msg);
+                                });
+                            }
                         }}
                     >
-                        <Button disabled={!productId || !ready || imported} loading={checking}>选择文件夹</Button>
-                    </Upload>
-                    <Button type="primary" disabled={!ready || !files.length || imported} loading={importing} onClick={doImport}>
+                        历史留档
+                    </Checkbox>
+                    <Button
+                        disabled={!productId || (!ready && !archiveOnly) || imported}
+                        loading={checking}
+                        onClick={() => folderInputRef.current?.click()}
+                    >
+                        选择文件夹
+                    </Button>
+                    <input
+                        ref={folderInputRef}
+                        type="file"
+                        multiple
+                        style={{ display: "none" }}
+                        {...({ webkitdirectory: "", directory: "" } as any)}
+                        onChange={onFolderPicked}
+                    />
+                    <Button type="primary" disabled={(!ready && !archiveOnly) || !files.length || imported} loading={importing} onClick={doImport}>
                         开始导入
                     </Button>
                     {imported && (
@@ -395,7 +575,9 @@ export default () => {
                     )}
                 </Space>
                 {!!missing.length && (
-                    <div style={{ marginBottom: 12, color: "#cf1322" }}>请先补齐：{missing.join("、")}</div>
+                    <div style={{ marginBottom: 12, color: archiveOnly ? "#6b7280" : "#cf1322" }}>
+                        {archiveOnly ? `历史留档可不补齐：${missing.join("、")}` : `请先补齐：${missing.join("、")}`}
+                    </div>
                 )}
                 {!!rows.length && (
                     <div style={{ marginBottom: 8, color: "#6b7280" }}>
@@ -433,7 +615,7 @@ export default () => {
                                 if (!imported) {
                                     return <Button type="link" size="small" onClick={() => removeFile(row.filename)}>删除</Button>;
                                 }
-                                if (row.status === "失败") {
+                                if (row.status === "失败" || row.status === "未匹配") {
                                     return (
                                         <Button type="link" size="small" loading={retrying === row.filename} disabled={!!retrying} onClick={() => retryFile(row.filename)}>
                                             重新导入

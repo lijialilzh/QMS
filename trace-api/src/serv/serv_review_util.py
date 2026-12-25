@@ -24,6 +24,7 @@ from ..model.person_sign import PersonSign
 from ..model.prod_dhf import ProdDhf
 from ..model.product import Product
 from ..utils.sql_ctx import db
+from .serv_archive import archive_active
 
 # 签名开关：导出时若设为 False，封面和评审记录的签名图将被清空（仅保留空单元格）。
 # 默认 True（带签名）。通过 set_export_sign_mode(False) / restore_export_sign_mode() 控制。
@@ -587,7 +588,7 @@ DOC_DEPT = {
     # 产品文件：编制人=产品经理，审核/批准=产品负责人
     "pdp": "product", "pir": "product", "label": "product",
     "release_note": "product", "vuh": "product", "research": "product",
-    "srs": "product", "ptr": "product", "acc": "product", "cyber_cap": "product",
+    "srs": "product", "ptr": "product", "acc": "product", "ddil": "product", "cyber_cap": "product",
     "risk": "product", "rmp": "product", "pha": "product",
     # 开发文件：编制人=TPM，审核/批准=研发负责人；网络安全风险管理计划/报告编制人=DQA
     "sd": "dev", "sds": "dev", "hld": "dev", "cybersec": "cybersec_dqa",
@@ -786,6 +787,8 @@ def review_date(prod_id, name_keywords, tl_rows=None, version=None, revision_row
     version 为 A0 时按文件名匹配，但不使用带 A1、A2 的单元格。不传版本时仍只按文件名匹配。
     revision_row 为真时按修订行版本取值，规则与上面相同。
     dept_prefix 传入时只取该部门（前缀）的时间线单元格，避免命中其它部门的同名文档。"""
+    if archive_active():
+        return ""
     if tl_rows is None and not prod_id:
         return ""
     explicit = revision_row_token(version)
@@ -948,6 +951,8 @@ COVER_KEYWORDS = {
     "acc": ["产品验收记录", "验收记录"],
     "label": ["产品标签样稿", "标签"],
     "vuh": ["版本更新历史"],
+    "ddcr": ["设计开发确认报告"],
+    "ddil": ["设计开发输入清单"],
     "nsmp": ["网络安全维护计划", "维护计划"],
     "release_note": ["产品发布说明", "发布说明"],
     "nsr": ["自研软件网络安全研究报告", "网络安全研究报告"],
@@ -1174,6 +1179,8 @@ def fill_cover_dates(content, rev_date, force=False):
     通用实现：扫描所有 section 的所有表格，按行首标签匹配，兼容各模块封面结构。"""
     if not isinstance(content, dict):
         return content
+    if archive_active():
+        return content
     for section in (content.get("sections") or []):
         if not isinstance(section, dict):
             continue
@@ -1214,6 +1221,8 @@ def stamp_list_revision_date(table, version, rev_date, data_start=1, date_col=0,
     """传入 prod_id 和 doc_key 时，修订表每一行按自己的版本号取日期，A0 不拿 A1 的日期。
     表里还没有版本号时，A1、A2… 只写当前版本那一行（空才写）。A0 返回 False，调用方保持原逻辑。
     dept_prefix 传入时只取该部门（前缀）的时间线。"""
+    if archive_active():
+        return False
     if prod_id and doc_key and fill_list_revision_dates(
         table, prod_id, COVER_KEYWORDS.get(doc_key) or [], data_start, date_col, version_col, dept_prefix=dept_prefix,
     ):
@@ -1262,6 +1271,8 @@ def _revision_date_text(dotted, cn_date=False):
 def fill_list_revision_dates(table, prod_id, name_keywords, data_start=1, date_col=0, version_col=1, cn_date=False, dept_prefix=None):
     """列表修订表每一行按自己的版本号取修改日期。A0 不使用带 A1、A2 的时间线。
     返回 True 表示已按版本行写过，调用方不要再把一个日期写到第一行。"""
+    if archive_active():
+        return False
     if not isinstance(table, list) or not prod_id or not name_keywords:
         return False
     handled = False
@@ -1410,6 +1421,8 @@ def _signer_config(key):
 
 def _cover_members(prod_id):
     """封面签署人用的参与人员：当前完整版本优先，没有对应职能时再用同一产品名称下其它版本。"""
+    if archive_active():
+        return []
     if not prod_id:
         return []
     members = list(db.session.execute(select(ProjectMember).where(ProjectMember.prod_id == prod_id)).scalars().all())
@@ -1499,6 +1512,8 @@ def fill_cover_signers(content, signers, force=False):
     当全局签名模式关闭（sign_mode_enabled()==False）时：清空所有签署人单元格（置空）。
     通用实现：扫描所有 section 的所有表格，按行首标签匹配，兼容各模块封面结构。"""
     if not isinstance(content, dict):
+        return content
+    if archive_active():
         return content
     # 不带签名模式：清空封面签署人单元格
     if not sign_mode_enabled():
@@ -2141,6 +2156,8 @@ def fill_annex_review_grid(tb, prod_id, doc_type, prod_name="", force=False, ver
 
 
 def fill_annex_reviews(content, prod_id, doc_type, prod_name="", force=False, version=None):
+    if archive_active():
+        return content
     if not isinstance(content, dict) or not prod_id:
         return content
 
@@ -2163,6 +2180,8 @@ def ensure_review(content, key, rev_date="", prod_id=None, force=False, force_da
     force=False：已有评审记录则保留用户修改，仅对空字段自动补全；
     force=True：按模板整章重建（切换产品等场景）。
     force_date=True：有时间线日期则覆盖评审时间/批准日期（盖掉模板错误旧值）。"""
+    if archive_active():
+        return content
     sections = (content or {}).get("sections")
     if not isinstance(sections, list):
         return content

@@ -304,6 +304,9 @@ class Server(object):
 
     def __autofill(self, content, prod_id, product=None, force=False, sync_assets=True):
         """sync_assets=False：不改资产表（保存时用，避免冲掉用户编辑的设备信息）。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         # 资产编码/检查表：从「测试设备清单」自动获取

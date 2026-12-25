@@ -552,6 +552,9 @@ class Server(object):
         return ""
 
     def __autofill(self, content, prod_id, product=None, version="", force=False):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         type_code = (getattr(product, "type_code", "") or "").strip() if product else ""

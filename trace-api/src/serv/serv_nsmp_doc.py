@@ -215,7 +215,8 @@ class Server(object):
     def __to_obj(self, row: NsmpDoc, product: Product = None, with_autofill=True):
         obj = NsmpDocObj(**row.dict())
         content = self.__normalize_content(obj.content)
-        if with_autofill and row.product_id:
+        from .serv_archive import archive_active
+        if with_autofill and row.product_id and not archive_active():
             info = self.__collect_autofill(row.product_id)
             content = self.__apply_autofill(content, info, obj.version, row.product_id)
         obj.content = content

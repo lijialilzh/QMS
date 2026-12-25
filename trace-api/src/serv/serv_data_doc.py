@@ -1132,7 +1132,9 @@ class Server(object):
             self.__fill_md003_chapters(obj.content, row.product_id)
             self.__apply_md003_qty(obj.content, row.product_id)
         fill_chapter_images(obj.content, base_doc_type(row.doc_type or ""))
-        self.__fill_cover_meta(obj.content, obj.version)
+        from .serv_archive import archive_active
+        if not archive_active():
+            self.__fill_cover_meta(obj.content, obj.version)
         if anno_rule_chapter_id(row.doc_type) is not None:
             self.__anno_rule_content(obj.content, row.doc_type)
         if module_record_parts(row.doc_type):
@@ -1603,6 +1605,9 @@ class Server(object):
                             row[3] = version
 
     def __autofill_for_export(self, content, obj: DataDocObj):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         sections = (content or {}).get("sections") or []
         prod_id = obj.product_id
         if not prod_id:
@@ -2354,7 +2359,9 @@ class Server(object):
             return Resp.resp_err(msg=ts("msg_obj_null"))
         doc, product = row
         obj = self.__to_obj(doc, product)
-        self.__apply_env_eq_assets(obj, product)
+        from .serv_archive import archive_active
+        if not archive_active():
+            self.__apply_env_eq_assets(obj, product)
         return Resp.resp_ok(data=obj)
 
     def parse_stats_excel(self, raw: bytes):

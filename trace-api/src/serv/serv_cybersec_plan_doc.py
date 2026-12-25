@@ -570,6 +570,9 @@ class Server(object):
 
     # ---------------- 统一自动获取入口 ----------------
     def __autofill(self, content, product_id, version=""):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         content = self.__autofill_front_matter(content, product_id, version)
         content = self.__autofill_time_plan(content, product_id)
         content = self.__autofill_team(content, product_id)

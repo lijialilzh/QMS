@@ -351,6 +351,9 @@ class Server(object):
             self.__fill_node(child, info)
 
     def __autofill_for_export(self, content, obj: ReleaseNoteObj):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         sections = (content or {}).get("sections") or []
         if not obj.product_id:
             return content

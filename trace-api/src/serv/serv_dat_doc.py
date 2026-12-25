@@ -81,6 +81,9 @@ class Server(object):
         申请人←参与人员测试人员（2025.09 前宋月 / 之后孙家旭）；签字←申请人签名章。
         force=False（默认）：仅填空，不覆盖已填。
         force=True（切换产品）：强制覆盖，无数据则置空。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         name = (product.name or "").strip() if product else ""

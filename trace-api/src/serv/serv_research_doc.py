@@ -889,7 +889,8 @@ class Server(object):
     def __to_obj(self, row: ResearchDoc, product: Product = None, with_autofill=True):
         obj = ResearchDocObj(**row.dict())
         content = self.__normalize_content(obj.content)
-        if with_autofill:
+        from .serv_archive import archive_active
+        if with_autofill and not archive_active():
             auto = self.__collect_autofill(row.product_id)
             content = self.__apply_autofill(content, auto)
             if row.product_id:

@@ -180,6 +180,9 @@ class Server(object):
         代码地址←软件配置管理计划配置项存储地址（无则兜底模板）。
         force=False（默认）：仅填空，不覆盖已填（保留用户手动编辑）。
         force=True（切换产品）：强制覆盖，无数据则置空/兜底。"""
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if not isinstance(content, dict):
             return content
         members = db.session.execute(

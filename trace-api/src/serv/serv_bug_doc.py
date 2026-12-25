@@ -491,6 +491,9 @@ class Server(object):
         if not path:
             return None, None
         filename = row.file_name or f"{DOC_NAME}.xlsx"
+        from .serv_archive import archive_active
+        if archive_active():
+            return filename, path
         try:
             values, imgs, _ = self.__cover_plan(row)  # 纯 DB 读取
             filled = await run_in_threadpool(self.__ensure_filled, path, values, imgs)  # 生成/取缓存，放线程池
@@ -519,9 +522,13 @@ class Server(object):
         if not path:
             return Resp.resp_err(msg=ts("msg_obj_null"))
         try:
-            cover_vals, _imgs, sign_urls = self.__cover_plan(row)
-            cover_vals = dict(cover_vals)
-            cover_vals.update(sign_urls)  # 有签名图的单元格直接放 data URL，前端渲染成签名章
+            from .serv_archive import archive_active
+            if archive_active():
+                cover_vals = {}
+            else:
+                cover_vals, _imgs, sign_urls = self.__cover_plan(row)
+                cover_vals = dict(cover_vals)
+                cover_vals.update(sign_urls)  # 有签名图的单元格直接放 data URL，前端渲染成签名章
         except Exception:
             logger.exception("cover values for preview failed")
             cover_vals = {}

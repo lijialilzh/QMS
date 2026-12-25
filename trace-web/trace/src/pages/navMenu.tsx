@@ -247,6 +247,11 @@ export function buildAppMenus(ts: (key: string) => string, ctx: MenuCtx = {}): N
                             perm: "pdp_doc_view",
                         },
                         {
+                            key: "/ddil_docs",
+                            label: ts("menu.ddil_docs"),
+                            perm: "ddil_doc_view",
+                        },
+                        {
                             key: "/srs_docs",
                             label: ts("menu.srs_docs"),
                             perm: "srs_doc_view",
@@ -255,6 +260,11 @@ export function buildAppMenus(ts: (key: string) => string, ctx: MenuCtx = {}): N
                             key: "/acc_docs",
                             label: ts("menu.acc_docs"),
                             perm: "acc_doc_view",
+                        },
+                        {
+                            key: "/ddcr_docs",
+                            label: ts("menu.ddcr_docs"),
+                            perm: "ddcr_doc_view",
                         },
                         {
                             key: "/release_notes",

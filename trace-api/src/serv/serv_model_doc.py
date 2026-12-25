@@ -986,7 +986,8 @@ class Server(object):
                     walk_md022(c)
             for n in (obj.content or {}).get("sections") or []:
                 walk_md022(n)
-        if key not in EQ_DOC_TYPES and key not in CRR_DOC_TYPES and key not in BUILD_DOC_TYPES and key not in TRAIN_DOC_TYPES and key not in TEST_DOC_TYPES and key not in PKG_DOC_TYPES:
+        from .serv_archive import archive_active
+        if key not in EQ_DOC_TYPES and key not in CRR_DOC_TYPES and key not in BUILD_DOC_TYPES and key not in TRAIN_DOC_TYPES and key not in TEST_DOC_TYPES and key not in PKG_DOC_TYPES and not archive_active():
             self.__fill_cover_meta(obj.content, obj.version)
             cover = serv_review_util.cover_date(row.product_id, key, row.version) if row.product_id else ""
             serv_review_util.fill_cover_dates(
@@ -4366,6 +4367,9 @@ class Server(object):
                             row[3] = version
 
     def __autofill_for_export(self, content, obj: ModelDocObj):
+        from .serv_archive import archive_active
+        if archive_active():
+            return content
         if obj.doc_type in EQ_DOC_TYPES:
             return content
         if obj.doc_type in CRR_DOC_TYPES:
@@ -5432,9 +5436,11 @@ class Server(object):
             return Resp.resp_err(msg=ts("msg_obj_null"))
         doc, product = row
         obj = self.__to_obj(doc, product)
-        self.__apply_env_eq_assets(obj, product)
-        self.__apply_crr_autofill(obj, product)
-        self.__apply_dataset_autofill(obj)
+        from .serv_archive import archive_active
+        if not archive_active():
+            self.__apply_env_eq_assets(obj, product)
+            self.__apply_crr_autofill(obj, product)
+            self.__apply_dataset_autofill(obj)
         return Resp.resp_ok(data=obj)
 
     async def list_model_doc(self, op_user: UserObj = None, product_id: int = 0, version: str = None,
@@ -6539,10 +6545,12 @@ class Server(object):
             output.seek(0)
             return "模型文件", "docx"
         c = self.__autofill_for_export(self.__normalize_content(obj.content, obj.doc_type, product_id=obj.product_id), obj)
-        if obj.doc_type in ("pd_003", "md_004", "md_005", "md_007", "md_014", "md_016", "md_018"):
-            self.__fill_algo_chapters(c, obj.product_id, obj.doc_type)
-        if obj.doc_type == "md_014":
-            self.__apply_md014_autofill(c, obj.product_id)
+        from .serv_archive import archive_active
+        if not archive_active():
+            if obj.doc_type in ("pd_003", "md_004", "md_005", "md_007", "md_014", "md_016", "md_018"):
+                self.__fill_algo_chapters(c, obj.product_id, obj.doc_type)
+            if obj.doc_type == "md_014":
+                self.__apply_md014_autofill(c, obj.product_id)
         title = doc_title(obj.doc_type)
         if obj.doc_type in CRR_DOC_TYPES:
             self.__export_crr_docx(output, obj, c)
