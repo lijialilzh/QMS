@@ -1,4 +1,4 @@
-import { Button, Checkbox, Input, Space, Spin, message } from "antd";
+import { Button, Input, Space, Spin, message } from "antd";
 import { useEffect } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -31,6 +31,14 @@ const emptyContent = () => ({
 });
 
 const imgSrc = (item: string) => (String(item || "").startsWith("data:") ? item : `data:image/png;base64,${item}`);
+const NUM_RE = /^\s*\d+[、.．]\s*/;
+const BULLET_RE = /^\s*[■]\s*/;
+const ANALYSIS_HEADS = ["用户测试", "DHF", "软件测试", "现场测试", "同品种对比", "试生产", "风险管理"];
+
+const stripNum = (line: string) => String(line || "").replace(NUM_RE, "");
+const stripBullet = (line: string) => String(line || "").replace(BULLET_RE, "");
+const isSubItem = (line: string) => /^\s*\d+[）)]/.test(line);
+const isAnalysisHead = (line: string) => ANALYSIS_HEADS.some((head) => stripBullet(line).trim().startsWith(head));
 
 export default () => {
     const { t: ts } = useTranslation();
@@ -120,77 +128,160 @@ export default () => {
         }
     };
 
-    const addImages = (key: "images_before" | "images_after", files: FileList | null) => {
-        if (!files || !files.length) return;
-        const readers = Array.from(files).map((file) => new Promise<string>((resolve, reject) => {
+    const readFiles = (files: FileList | null) => {
+        if (!files || !files.length) return Promise.resolve([] as string[]);
+        return Promise.all(Array.from(files).map((file) => new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result || ""));
             reader.onerror = () => reject(reader.error);
             reader.readAsDataURL(file);
-        }));
-        Promise.all(readers).then((items) => {
-            setField(key, [...(data.content[key] || []), ...items]);
+        })));
+    };
+
+    const setImageAt = (key: "images_before" | "images_after", index: number, files: FileList | null) => {
+        readFiles(files).then((items) => {
+            if (!items.length) return;
+            const next = [...(data.content[key] || [])];
+            while (next.length < index) next.push("");
+            next[index] = items[0];
+            setField(key, next.filter((item, current) => item || current < 2));
         }).catch(() => message.error("图片读取失败"));
     };
 
-    const removeImage = (key: "images_before" | "images_after", index: number) => {
+    const removeImageAt = (key: "images_before" | "images_after", index: number) => {
         const next = [...(data.content[key] || [])];
-        next.splice(index, 1);
+        if (index < next.length) next[index] = "";
         setField(key, next);
     };
 
-    const textArea = (key: string, rows = 4) => (
+    const linesOf = (key: string) => String(data.content[key] || "").split("\n");
+
+    const setLine = (key: string, index: number, value: string) => {
+        const lines = linesOf(key);
+        while (lines.length <= index) lines.push("");
+        lines[index] = value;
+        setField(key, lines.join("\n"));
+    };
+
+    const lineInput = (key: string, index: number, value: string) => (
         <Input.TextArea
-            value={data.content[key] || ""}
-            rows={rows}
+            variant="borderless"
+            autoSize={{ minRows: 1, maxRows: 8 }}
+            value={value}
             disabled={readonly}
-            onChange={(e) => setField(key, e.target.value)}
+            onChange={(e) => setLine(key, index, e.target.value)}
         />
     );
 
+    const numberedBlock = (key: string, mark: string) => {
+        const lines = linesOf(key);
+        const title = lines[0] || "";
+        let seq = 0;
+        return (
+            <div>
+                <div className="ddcr-section-title">{lineInput(key, 0, title)}</div>
+                {lines.slice(1).map((line, offset) => {
+                    const index = offset + 1;
+                    const text = stripNum(line);
+                    if (text.trim()) seq += 1;
+                    return (
+                        <div className="ddcr-line" key={`${key}-${index}`}>
+                            {text.trim() ? <span className="ddcr-mark">{seq}{mark}</span> : null}
+                            {lineInput(key, index, text)}
+                        </div>
+                    );
+                })}
+            </div>
+        );
+    };
+
+    const imageSlot = (title: string, key: "images_before" | "images_after", index: number, showTitle = false) => {
+        const item = (data.content[key] || [])[index] || "";
+        return (
+            <div className="ddcr-images">
+                {showTitle ? <div className="ddcr-images-title">{title}</div> : null}
+                {item ? (
+                    <div className="ddcr-image-item">
+                        <img src={imgSrc(item)} alt={title} />
+                    </div>
+                ) : null}
+                {!readonly && (
+                    <div className="ddcr-image-ops">
+                        <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => {
+                                setImageAt(key, index, e.target.files);
+                                e.target.value = "";
+                            }}
+                        />
+                        {item ? <Button size="small" onClick={() => removeImageAt(key, index)}>删除</Button> : null}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    const analysisBlock = () => {
+        const lines = linesOf("analysis");
+        return (
+            <div>
+                <div className="ddcr-section-title">{lineInput("analysis", 0, lines[0] || "")}</div>
+                {lines.slice(1).map((line, offset) => {
+                    const index = offset + 1;
+                    const plain = stripBullet(line);
+                    const head = isAnalysisHead(plain);
+                    const text = head ? plain : line;
+                    return (
+                        <div key={`analysis-${index}`}>
+                            {plain.trim() ? (
+                                <div className="ddcr-line">
+                                    {head ? <span className="ddcr-mark">■ </span> : null}
+                                    {isSubItem(plain) ? <span className="ddcr-mark" style={{ width: 18 }} /> : null}
+                                    {lineInput("analysis", index, text)}
+                                </div>
+                            ) : null}
+                            {plain.trim().startsWith("用户测试") ? imageSlot("用户测试分析图", "images_before", 0) : null}
+                            {plain.trim().startsWith("现场测试") ? imageSlot("现场测试分析图", "images_before", 1) : null}
+                        </div>
+                    );
+                })}
+                {imageSlot("初始风险分布", "images_after", 0, true)}
+                {imageSlot("采取措施后风险分布", "images_after", 1, true)}
+            </div>
+        );
+    };
+
+    const leftoverBlock = () => {
+        const lines = linesOf("leftover");
+        return (
+            <div>
+                <div>{lineInput("leftover", 0, lines[0] || "")}</div>
+                {lines.slice(1).map((line, offset) => (
+                    <div key={`leftover-${offset + 1}`}>{lineInput("leftover", offset + 1, line)}</div>
+                ))}
+            </div>
+        );
+    };
+
     const choiceRow = (choiceKey: string, reasonKey: string) => (
         <div className="ddcr-choice">
-            <Checkbox
-                disabled={readonly}
-                checked={data.content[choiceKey] === "pass"}
-                onChange={(e) => setField(choiceKey, e.target.checked ? "pass" : "")}
-            >通过</Checkbox>
-            <Checkbox
-                disabled={readonly}
-                checked={data.content[choiceKey] === "fail"}
-                onChange={(e) => setField(choiceKey, e.target.checked ? "fail" : "")}
-            >不通过</Checkbox>
-            <span>原因为：</span>
+            <span
+                className={`ddcr-check${readonly ? " disabled" : ""}`}
+                onClick={() => !readonly && setField(choiceKey, data.content[choiceKey] === "pass" ? "" : "pass")}
+            >{data.content[choiceKey] === "pass" ? "☑" : "□"}通过</span>
+            <span
+                className={`ddcr-check${readonly ? " disabled" : ""}`}
+                onClick={() => !readonly && setField(choiceKey, data.content[choiceKey] === "fail" ? "" : "fail")}
+            >{data.content[choiceKey] === "fail" ? "☑" : "□"}不通过</span>
+            <span>，原因为：</span>
             <Input
+                className="ddcr-reason"
+                variant="borderless"
                 value={data.content[reasonKey] || ""}
                 disabled={readonly}
                 onChange={(e) => setField(reasonKey, e.target.value)}
             />
-        </div>
-    );
-
-    const imageBlock = (title: string, key: "images_before" | "images_after") => (
-        <div className="ddcr-images">
-            <div className="ddcr-images-title">{title}</div>
-            <div className="ddcr-images-list">
-                {(data.content[key] || []).map((item: string, index: number) => (
-                    <div key={`${key}-${index}`} className="ddcr-image-item">
-                        <img src={imgSrc(item)} alt={title} />
-                        {!readonly && <Button size="small" onClick={() => removeImage(key, index)}>删除</Button>}
-                    </div>
-                ))}
-            </div>
-            {!readonly && (
-                <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={(e) => {
-                        addImages(key, e.target.files);
-                        e.target.value = "";
-                    }}
-                />
-            )}
         </div>
     );
 
@@ -233,6 +324,7 @@ export default () => {
             </div>
             <Spin spinning={data.loading} wrapperClassName="ddcr-scroll">
                 <div className="ddcr-page">
+                    <div className="ddcr-file-no">{data.doc.file_no || ""}</div>
                     <table className="ddcr-table">
                         <tbody>
                             <tr>
@@ -240,50 +332,52 @@ export default () => {
                             </tr>
                             <tr>
                                 <td className="ddcr-label">项目名称</td>
-                                <td>{data.content.project_name || data.doc.product_name || ""}</td>
+                                <td className="ddcr-value">{data.content.project_name || data.doc.product_name || ""}</td>
                                 <td className="ddcr-label">项目编号</td>
-                                <td>{data.content.project_code || data.doc.product_code || ""}</td>
+                                <td className="ddcr-value">{data.content.project_code || data.doc.product_code || ""}</td>
                             </tr>
                             <tr>
                                 <td className="ddcr-label">编制人</td>
-                                <td>
-                                    <Input disabled={readonly} value={data.content.author || ""} onChange={(e) => setField("author", e.target.value)} />
+                                <td className="ddcr-value">
+                                    <Input variant="borderless" disabled={readonly} value={data.content.author || ""} onChange={(e) => setField("author", e.target.value)} />
                                 </td>
                                 <td className="ddcr-label">提交日期</td>
-                                <td>
-                                    <Input disabled={readonly} value={data.content.submit_date || ""} onChange={(e) => setField("submit_date", e.target.value)} />
+                                <td className="ddcr-value">
+                                    <Input variant="borderless" disabled={readonly} value={data.content.submit_date || ""} onChange={(e) => setField("submit_date", e.target.value)} />
                                 </td>
                             </tr>
                             <tr>
                                 <td className="ddcr-label">预期用途</td>
-                                <td colSpan={3}>{textArea("intended_use", 5)}</td>
-                            </tr>
-                            <tr><td colSpan={4}>{textArea("plan", 9)}</td></tr>
-                            <tr><td colSpan={4}>{textArea("duties", 8)}</td></tr>
-                            <tr>
-                                <td colSpan={4}>
-                                    {textArea("analysis", 10)}
-                                    {imageBlock("初始风险分布", "images_before")}
-                                    {imageBlock("采取措施后风险分布", "images_after")}
+                                <td className="ddcr-body" colSpan={3}>
+                                    <Input.TextArea
+                                        variant="borderless"
+                                        autoSize={{ minRows: 3, maxRows: 10 }}
+                                        disabled={readonly}
+                                        value={data.content.intended_use || ""}
+                                        onChange={(e) => setField("intended_use", e.target.value)}
+                                    />
                                 </td>
                             </tr>
-                            <tr><td colSpan={4}>{textArea("conclusion", 9)}</td></tr>
-                            <tr><td colSpan={4}>{textArea("leftover", 3)}</td></tr>
+                            <tr><td className="ddcr-body" colSpan={4}>{numberedBlock("plan", "、")}</td></tr>
+                            <tr><td className="ddcr-body" colSpan={4}>{numberedBlock("duties", "、")}</td></tr>
+                            <tr><td className="ddcr-body" colSpan={4}>{analysisBlock()}</td></tr>
+                            <tr><td className="ddcr-body" colSpan={4}>{numberedBlock("conclusion", ". ")}</td></tr>
+                            <tr><td className="ddcr-body" colSpan={4}>{leftoverBlock()}</td></tr>
                             <tr>
-                                <td colSpan={4}>
-                                    <div className="ddcr-section-title">设计开发确认评审意见：</div>
+                                <td className="ddcr-body" colSpan={4}>
+                                    <div>设计开发确认评审意见：</div>
                                     {choiceRow("review_choice", "review_reason")}
                                 </td>
                             </tr>
                             <tr>
-                                <td colSpan={4}>
-                                    <div className="ddcr-section-title">审批意见：</div>
+                                <td className="ddcr-body" colSpan={4}>
+                                    <div>审批意见：</div>
                                     {choiceRow("approve_choice", "approve_reason")}
                                     <div className="ddcr-sign">
                                         <span>签字：</span>
-                                        <Input disabled={readonly} value={data.content.sign || ""} onChange={(e) => setField("sign", e.target.value)} />
+                                        <Input variant="borderless" disabled={readonly} value={data.content.sign || ""} onChange={(e) => setField("sign", e.target.value)} />
                                         <span>日期：</span>
-                                        <Input disabled={readonly} value={data.content.sign_date || ""} onChange={(e) => setField("sign_date", e.target.value)} />
+                                        <Input variant="borderless" disabled={readonly} value={data.content.sign_date || ""} onChange={(e) => setField("sign_date", e.target.value)} />
                                     </div>
                                 </td>
                             </tr>

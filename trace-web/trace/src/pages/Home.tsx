@@ -20,6 +20,7 @@ const QA_DOC_MENU_KEY: Record<string, string> = {
     inspect_spec: "qa_inspect_spec",
     inspect_record: "qa_inspect_record",
     change_close: "qa_change_close",
+    change_request: "qa_change_request",
 };
 
 enum DlgTypes {

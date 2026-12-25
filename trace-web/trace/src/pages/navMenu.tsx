@@ -524,6 +524,7 @@ export function buildAppMenus(ts: (key: string) => string, ctx: MenuCtx = {}): N
                 { key: "/qa_docs/inspect_spec", label: ts("menu.qa_inspect_spec"), perm: "qa_file_view" },
                 { key: "/qa_docs/inspect_record", label: ts("menu.qa_inspect_record"), perm: "qa_file_view" },
                 { key: "/qa_docs/change_close", label: ts("menu.qa_change_close"), perm: "qa_file_view" },
+                { key: "/qa_docs/change_request", label: ts("menu.qa_change_request"), perm: "qa_file_view" },
             ],
         },
         {

@@ -113,11 +113,56 @@ def normalize_content(content):
     return base
 
 
+_NUM_RE = re.compile(r"^\s*\d+[、.．]\s*")
+_BULLET_RE = re.compile(r"^\s*[■]\s*")
+_ANALYSIS_HEADS = ("用户测试", "DHF", "软件测试", "现场测试", "同品种对比", "试生产", "风险管理")
+
+
 def _choice_text(choice, reason):
     passed = "☑通过" if choice == "pass" else "□通过"
     failed = "☑不通过" if choice == "fail" else "□不通过"
     text = f"{passed} {failed}，原因为：{reason or ''}"
     return text
+
+
+def _strip_num(line):
+    return _NUM_RE.sub("", str(line or ""), count=1)
+
+
+def _strip_bullet(line):
+    return _BULLET_RE.sub("", str(line or ""), count=1)
+
+
+def _numbered_lines(text, mark):
+    lines = str(text or "").split("\n")
+    out = [lines[0] if lines else ""]
+    seq = 0
+    for line in lines[1:]:
+        body = _strip_num(line)
+        if body.strip():
+            seq += 1
+            if _NUM_RE.match(line or ""):
+                out.append(line)
+            else:
+                out.append(f"{seq}{mark}{body.strip()}")
+        else:
+            out.append(line)
+    return out
+
+
+def _analysis_lines(text):
+    lines = str(text or "").split("\n")
+    out = []
+    for index, line in enumerate(lines):
+        if index == 0:
+            out.append(line)
+            continue
+        body = _strip_bullet(line).strip()
+        if body and any(body.startswith(head) for head in _ANALYSIS_HEADS):
+            out.append(line if _BULLET_RE.match(line or "") else f"■ {body}")
+        else:
+            out.append(line)
+    return out
 
 
 def _read_choice(text):
@@ -386,19 +431,36 @@ class Server(object):
         section = document.sections[0]
         section.page_width = Cm(21.0)
         section.page_height = Cm(29.7)
+        section.left_margin = Cm(2.0)
+        section.right_margin = Cm(2.0)
+        section.top_margin = Cm(2.0)
+        section.bottom_margin = Cm(2.0)
+        file_no = str(obj.file_no or "").strip()
+        header = section.header.paragraphs[0]
+        header.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        if file_no:
+            docx_util.fonted_txt(header, file_no, font_size=12, bold=False)
         table = document.add_table(rows=11, cols=4)
         table.style = "Table Grid"
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        widths = (Cm(2.1), Cm(6.9), Cm(2.2), Cm(5.9))
+        for row in table.rows:
+            for idx, width in enumerate(widths):
+                row.cells[idx].width = width
 
-        def write_cell(cell, text, bold=False, center=False):
+        def write_lines(cell, lines, bold=False, center=False, size=12, title_bold=False):
             cell.text = ""
-            lines = str(text or "").split("\n") or [""]
-            for i, line in enumerate(lines):
+            rows = list(lines or [""]) or [""]
+            for i, line in enumerate(rows):
                 para = cell.paragraphs[0] if i == 0 else cell.add_paragraph()
                 para.alignment = WD_ALIGN_PARAGRAPH.CENTER if center else WD_ALIGN_PARAGRAPH.LEFT
+                para.paragraph_format.space_before = Pt(0)
                 para.paragraph_format.space_after = Pt(0)
-                docx_util.fonted_txt(para, line, font_size=10.5, bold=bold)
+                docx_util.fonted_txt(para, line, font_size=size, bold=bold or (title_bold and i == 0))
             cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+
+        def write_cell(cell, text, bold=False, center=False, size=12):
+            write_lines(cell, str(text or "").split("\n") or [""], bold=bold, center=center, size=size)
 
         def merge_row(row_idx):
             cell = table.cell(row_idx, 0)
@@ -406,53 +468,82 @@ class Server(object):
                 cell = cell.merge(table.cell(row_idx, col))
             return table.cell(row_idx, 0)
 
-        write_cell(merge_row(0), "设计开发确认报告", bold=True, center=True)
+        write_cell(merge_row(0), "设计开发确认报告", bold=True, center=True, size=15)
         write_cell(table.cell(1, 0), "项目名称", bold=True, center=True)
-        write_cell(table.cell(1, 1), obj.product_name or "", center=True)
+        write_cell(table.cell(1, 1), obj.product_name or "")
         write_cell(table.cell(1, 2), "项目编号", bold=True, center=True)
-        write_cell(table.cell(1, 3), obj.product_code or "", center=True)
+        write_cell(table.cell(1, 3), obj.product_code or "")
         write_cell(table.cell(2, 0), "编制人", bold=True, center=True)
-        write_cell(table.cell(2, 1), content.get("author") or "", center=True)
+        write_cell(table.cell(2, 1), content.get("author") or "")
         write_cell(table.cell(2, 2), "提交日期", bold=True, center=True)
-        write_cell(table.cell(2, 3), content.get("submit_date") or "", center=True)
+        write_cell(table.cell(2, 3), content.get("submit_date") or "")
         write_cell(table.cell(3, 0), "预期用途", bold=True, center=True)
         use_cell = table.cell(3, 1)
         for col in range(2, 4):
             use_cell = use_cell.merge(table.cell(3, col))
-        write_cell(table.cell(3, 1), content.get("intended_use") or "")
-        write_cell(merge_row(4), content.get("plan") or "")
-        write_cell(merge_row(5), content.get("duties") or "")
+        write_cell(table.cell(3, 1), content.get("intended_use") or "", size=10.5)
+        write_lines(merge_row(4), _numbered_lines(content.get("plan") or "", "、"), title_bold=True)
+        write_lines(merge_row(5), _numbered_lines(content.get("duties") or "", "、"), title_bold=True)
         analysis_cell = merge_row(6)
-        write_cell(analysis_cell, content.get("analysis") or "")
-        self._add_images(analysis_cell, "初始风险分布", content.get("images_before") or [])
-        self._add_images(analysis_cell, "采取措施后风险分布", content.get("images_after") or [])
-        write_cell(merge_row(7), content.get("conclusion") or "")
+        self._write_analysis(analysis_cell, content)
+        write_lines(merge_row(7), _numbered_lines(content.get("conclusion") or "", ". "), title_bold=True)
         write_cell(merge_row(8), content.get("leftover") or "")
         review = "设计开发确认评审意见：\n" + _choice_text(content.get("review_choice"), content.get("review_reason"))
         write_cell(merge_row(9), review)
-        approve = (
-            "审批意见：\n"
-            + _choice_text(content.get("approve_choice"), content.get("approve_reason"))
-            + f"\n\n签字：{content.get('sign') or ''}              日期：{content.get('sign_date') or ''}"
-        )
-        write_cell(merge_row(10), approve)
+        approve_cell = merge_row(10)
+        write_lines(approve_cell, [
+            "审批意见：",
+            _choice_text(content.get("approve_choice"), content.get("approve_reason")),
+            f"签字：{content.get('sign') or ''}              日期：{content.get('sign_date') or ''}",
+        ])
+        approve_cell.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.RIGHT
         document.save(output)
         output.seek(0)
 
-    def _add_images(self, cell, title, images):
-        para = cell.add_paragraph()
-        docx_util.fonted_txt(para, title, font_size=10.5, bold=True)
-        for item in images:
-            raw = str(item or "")
-            if "," in raw and raw.strip().startswith("data:"):
-                raw = raw.split(",", 1)[1]
-            try:
-                blob = base64.b64decode(raw)
-            except Exception:
-                continue
-            pic = cell.add_paragraph()
-            pic.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            try:
-                pic.add_run().add_picture(BytesIO(blob), width=Cm(7.2))
-            except Exception:
-                logger.exception("ddcr image export failed")
+    def _write_analysis(self, cell, content):
+        cell.text = ""
+        lines = _analysis_lines(content.get("analysis") or "")
+        charts = list(content.get("images_before") or [])
+        risks = list(content.get("images_after") or [])
+        first = True
+
+        def add_line(text, bold=False, center=False):
+            nonlocal first
+            para = cell.paragraphs[0] if first else cell.add_paragraph()
+            first = False
+            para.alignment = WD_ALIGN_PARAGRAPH.CENTER if center else WD_ALIGN_PARAGRAPH.LEFT
+            para.paragraph_format.space_before = Pt(0)
+            para.paragraph_format.space_after = Pt(0)
+            docx_util.fonted_txt(para, text, font_size=12, bold=bold)
+
+        for index, line in enumerate(lines):
+            add_line(line, bold=(index == 0))
+            body = _strip_bullet(line).strip()
+            if body.startswith("用户测试") and charts:
+                self._add_picture(cell, charts[0])
+            if body.startswith("现场测试") and len(charts) > 1:
+                self._add_picture(cell, charts[1])
+        if risks:
+            add_line("初始风险分布", center=True)
+            self._add_picture(cell, risks[0])
+        if len(risks) > 1:
+            add_line("采取措施后风险分布", center=True)
+            self._add_picture(cell, risks[1])
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+
+    def _add_picture(self, cell, item):
+        raw = str(item or "")
+        if not raw.strip():
+            return
+        if "," in raw and raw.strip().startswith("data:"):
+            raw = raw.split(",", 1)[1]
+        try:
+            blob = base64.b64decode(raw)
+        except Exception:
+            return
+        pic = cell.add_paragraph()
+        pic.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        try:
+                pic.add_run().add_picture(BytesIO(blob), width=Cm(12.0))
+        except Exception:
+            logger.exception("ddcr image export failed")

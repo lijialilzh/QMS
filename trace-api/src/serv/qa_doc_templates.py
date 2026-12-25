@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # encoding: utf-8
 
-# 质量文件四类模板。详见 docs/function_docs/105_质量文件管理.md。
+# 质量文件模板。详见 docs/function_docs/105_质量文件管理.md。
 
 import copy
 import re
@@ -11,6 +11,7 @@ KINDS = {
     "inspect_spec": "成品检验规程",
     "inspect_record": "成品检验记录",
     "change_close": "变更评估及关闭表",
+    "change_request": "变更申请表",
 }
 
 
@@ -608,11 +609,149 @@ def _change_close():
     ])]}
 
 
+_CHANGE_DECISION = "处理意见：\n□进行变更\n指定变更负责人：\n□不进行变更，陈述理由及相关措施："
+
+
+def _change_request_table(ecr="", name="", version="", model="", dept="", applicant="", reason="", changes=None, approvals=None):
+    rows = [
+        ["ECR号", ecr, "<", "产品名称", name],
+        ["产品版本", version, "<", "产品型号", model],
+        ["提出变更的部门", dept, "<", "变更申请人/日期", applicant],
+        [("变更原因\n" + reason) if reason else "变更原因", "<", "<", "<", "<"],
+        ["变更内容", "更改前", "<", "更改后", "<"],
+    ]
+    for item in changes or [["", "", ""]]:
+        rows.append([item[0] if item else "", item[1] if len(item) > 1 else "", "<", item[2] if len(item) > 2 else "", "<"])
+    rows.append(["审批", "<", "<", "<", "<"])
+    for item in approvals or [
+        [_CHANGE_DECISION, "申请人部门负责人/日期", ""],
+        [_CHANGE_DECISION, "质量部/日期", ""],
+        [_CHANGE_DECISION, "变更负责人/日期", ""],
+    ]:
+        rows.append([item[0] if item else "", "<", item[1] if len(item) > 1 else "", "<", item[2] if len(item) > 2 else ""])
+    return rows
+
+
+def _change_request():
+    return {"sections": [_sec("变更申请表", tables=[_change_request_table()])]}
+
+
+def _cr_key(text):
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _cr_cells(row):
+    values = []
+    prev = None
+    for cell in row.cells:
+        if prev is not None and cell._tc is prev:
+            continue
+        prev = cell._tc
+        text = (cell.text or "").replace("\r\n", "\n").replace("\r", "\n")
+        lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+        values.append("\n".join(line for line in lines if line))
+    return values
+
+
+def _cr_after_label(text):
+    lines = [line for line in str(text or "").split("\n") if line.strip()]
+    if not lines:
+        return ""
+    head = _cr_key(lines[0])
+    if "变更原因" in head or "ChangeRationale" in head.replace(" ", ""):
+        rest = lines[1:]
+        if rest and _cr_key(rest[0]).startswith("ChangeRationale"):
+            rest = rest[1:]
+        body = "\n".join(rest).strip()
+        if body:
+            return body
+        cut = re.split(r"Change\s*Rationale[:：]?", lines[0], maxsplit=1, flags=re.I)
+        return cut[-1].strip(" ：:") if len(cut) > 1 else ""
+    return str(text or "").strip()
+
+
+def parse_change_request_docx(data):
+    from io import BytesIO
+    from docx import Document
+    try:
+        doc = Document(BytesIO(data))
+    except Exception:
+        return None
+    table = None
+    for item in doc.tables:
+        whole = _cr_key("".join(cell.text or "" for row in item.rows for cell in row.cells))
+        if "ECR" in whole and "变更原因" in whole and "变更内容" in whole:
+            table = item
+            break
+    if table is None:
+        return None
+    info = {"ecr": "", "name": "", "version": "", "model": "", "dept": "", "applicant": "", "reason": ""}
+    changes = []
+    approvals = []
+    mode = "info"
+    for row in table.rows:
+        cells = _cr_cells(row)
+        joined = _cr_key("".join(cells))
+        if "审批" in joined and "处理意见" not in joined and "变更内容" not in joined:
+            mode = "approval"
+            continue
+        if "变更内容" in joined and "更改前" in joined:
+            mode = "change"
+            continue
+        if mode == "info":
+            if "变更原因" in joined:
+                info["reason"] = _cr_after_label(cells[0] if cells else "")
+                continue
+            for index, cell in enumerate(cells):
+                key = _cr_key(cell)
+                nxt = cells[index + 1] if index + 1 < len(cells) else ""
+                if key.startswith("ECR号") or key.startswith("ECRNo"):
+                    info["ecr"] = nxt
+                elif key.startswith("产品名称"):
+                    info["name"] = nxt
+                elif key.startswith("产品版本") or key.startswith("变更后产品版本"):
+                    info["version"] = nxt
+                elif key.startswith("产品型号"):
+                    info["model"] = nxt
+                elif key.startswith("提出变更的部门"):
+                    info["dept"] = nxt
+                elif key.startswith("变更申请人"):
+                    info["applicant"] = nxt
+                    if not info["dept"] and index >= 1:
+                        info["dept"] = cells[index - 1]
+        elif mode == "change":
+            if not any(cells):
+                continue
+            item = cells[0]
+            if _cr_key(item).startswith("变更内容"):
+                continue
+            if len(cells) >= 3:
+                before = "\n".join(part for part in cells[1:-1] if part) if len(cells) > 3 else cells[1]
+                after = cells[-1]
+            else:
+                before = cells[1] if len(cells) > 1 else ""
+                after = ""
+            changes.append([item, before, after])
+        elif mode == "approval":
+            if not any(cells):
+                continue
+            decision = cells[0]
+            role = cells[1] if len(cells) > 1 else ""
+            extra = cells[2] if len(cells) > 2 else ""
+            approvals.append([decision, role, extra])
+    if not (info["ecr"] or info["name"] or info["reason"] or changes):
+        return None
+    return {"sections": [_sec("变更申请表", tables=[_change_request_table(
+        info["ecr"], info["name"], info["version"], info["model"], info["dept"], info["applicant"], info["reason"], changes, approvals,
+    )])]}
+
+
 _BUILDERS = {
     "output_review": _output_review,
     "inspect_spec": _inspect_spec,
     "inspect_record": _inspect_record,
     "change_close": _change_close,
+    "change_request": _change_request,
 }
 
 
@@ -1499,11 +1638,11 @@ def _fill_change_reviewers(content, product, version=""):
     return content
 
 
-def _ecr_nos_for_name(name):
-    """按产品名称从 ECR 台账取编号。去空格后相同，或互为开头，取最长的名称；多条用顿号。"""
+def _ecr_rows_for_name(name):
+    """按产品名称从 ECR 台账取匹配行。去空格后相同，或互为开头，取最长的名称。"""
     target = re.sub(r"\s+", "", str(name or ""))
     if len(target) < 2:
-        return ""
+        return []
     from sqlalchemy import select
     from sqlalchemy.sql import asc
     from ..model.ecr import Ecr
@@ -1521,15 +1660,127 @@ def _ecr_nos_for_name(name):
             rank = (1, len(other))
         else:
             continue
-        matched.append((rank, (row.ecr_no or "").strip()))
+        matched.append((rank, row))
     if not matched:
-        return ""
+        return []
     best = max(item[0] for item in matched)
+    return [row for rank, row in matched if rank == best]
+
+
+def _ecr_nos_for_name(name):
+    """按产品名称从 ECR 台账取编号。去空格后相同，或互为开头，取最长的名称；多条用顿号。"""
     nos = []
-    for rank, code in matched:
-        if rank == best and code and code not in nos:
+    for row in _ecr_rows_for_name(name):
+        code = (row.ecr_no or "").strip()
+        if code and code not in nos:
             nos.append(code)
     return "、".join(nos)
+
+
+def _cr_date(text):
+    raw = str(text or "").strip()
+    hit = re.match(r"(\d{4})[./-](\d{1,2})[./-](\d{1,2})", raw)
+    if not hit:
+        return raw
+    return f"{hit.group(1)}.{int(hit.group(2)):02d}.{int(hit.group(3)):02d}"
+
+
+def _member_dept(prod_id, keywords):
+    """按角色取参与人员所属部门。当前版本优先，没有再看同一产品名称的其它版本。"""
+    if not prod_id or not keywords:
+        return ""
+    from .serv_review_util import _cover_members
+
+    members = list(_cover_members(prod_id))
+    members.sort(key=lambda item: (getattr(item, "prod_id", None) != prod_id, getattr(item, "sort_order", 0) or 0, getattr(item, "id", 0) or 0))
+    for member in members:
+        role = str(getattr(member, "role", "") or "")
+        if not any(keyword in role for keyword in keywords):
+            continue
+        dept = str(getattr(member, "dept", "") or "").strip()
+        if dept:
+            return dept
+    return ""
+
+
+def _change_request_date(prod_id, version=""):
+    if not prod_id:
+        return ""
+    from .serv_review_util import review_date, timeline_rows_with_sibling
+
+    return review_date(prod_id, ["变更申请"], timeline_rows_with_sibling(prod_id), version=version) or ""
+
+
+def _join_unique(values):
+    out = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return "、".join(out)
+
+
+def _put_auto(row, col, value, overwrite=False):
+    if not value or not isinstance(row, list) or len(row) <= col:
+        return
+    if overwrite or not str(row[col] or "").strip():
+        row[col] = value
+
+
+def _sign_date_text(name, when):
+    if not name and not when:
+        return ""
+    sign = _person_sign(name) if name else ""
+    if str(sign or "").startswith("data:image"):
+        return "\n".join(part for part in (sign, name, when) if part)
+    return "  ".join(part for part in (name, when) if part)
+
+
+def fill_change_request(content, product, version="", overwrite=False):
+    """打开、导出、切换产品时补变更申请表空格。历史留档不走这里。"""
+    if product is None or not isinstance(content, dict):
+        return content
+    prod_id = getattr(product, "id", None)
+    name = getattr(product, "name", None) or ""
+    full = getattr(product, "full_version", None) or ""
+    models = "、".join(split_models(getattr(product, "type_code", None)))
+    matched = _ecr_rows_for_name(name)
+    ecr_no = _join_unique((row.ecr_no or "") for row in matched)
+    ledger_applicant = _join_unique((row.applicant or "") for row in matched)
+    ledger_date = _join_unique(_cr_date(row.apply_date) for row in matched)
+    manager = (_member_names(prod_id, ["产品经理"]) or [""])[0]
+    dept = _member_dept(prod_id, ["产品经理"])
+    applicant_name = ledger_applicant or manager
+    when = ledger_date or _change_request_date(prod_id, version)
+    applicant = "  ".join(part for part in (applicant_name, when) if part)
+    owner = (_member_names(prod_id, ["产品负责人"]) or [""])[0]
+    qa = (_member_names(prod_id, ["QA"]) or [""])[0]
+    changer = (_member_names(prod_id, ["变更负责人"]) or _member_names(prod_id, ["产品经理"]) or [""])[0]
+    signs = {
+        "申请人部门负责人/日期": _sign_date_text(owner, when),
+        "质量部/日期": _sign_date_text(qa, when),
+        "变更负责人/日期": _sign_date_text(changer, when),
+    }
+    for section in content.get("sections") or []:
+        for table in section.get("tables") or []:
+            if not table or not isinstance(table[0], list) or str(table[0][0] or "").strip() != "ECR号":
+                continue
+            _put_auto(table[0], 1, ecr_no, overwrite)
+            _put_auto(table[0], 4, name, overwrite)
+            if len(table) > 1 and isinstance(table[1], list):
+                _put_auto(table[1], 1, full, overwrite)
+                _put_auto(table[1], 4, models, overwrite)
+            if len(table) > 2 and isinstance(table[2], list):
+                _put_auto(table[2], 1, dept, overwrite)
+                _put_auto(table[2], 4, applicant, overwrite)
+            for row in table:
+                if not isinstance(row, list) or len(row) < 5:
+                    continue
+                label = str(row[2] or "").strip()
+                hit = next((key for key in signs if label == key or label.startswith(key)), "")
+                if hit:
+                    _put_auto(row, 4, signs[hit], overwrite)
+    return content
 
 
 def _fill_change_close(content, product, version=""):
@@ -1578,6 +1829,8 @@ def build_content(kind, product=None, version=""):
         return ensure_word_form(copy.deepcopy(_inspect_record()), product, version, kind)
     if kind == "change_close":
         return ensure_word_form(copy.deepcopy(_change_close()), product, version, kind)
+    if kind == "change_request":
+        return fill_change_request(copy.deepcopy(_change_request()), product, version)
     builder = _BUILDERS.get(kind)
     if builder is None:
         return {"sections": []}

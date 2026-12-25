@@ -98,6 +98,7 @@ const HEADER_KEYS = new Set([
     "名称|物料编号|批号|数量|处理方法",
     "名称|产品规格|批号|数量|处理方法",
     "产品名称|产品规格|批号|数量|处理方法",
+    "变更内容|更改前|更改后",
 ]);
 const INFO_LABELS = new Set([
     "产品名称", "型号规格", "完整版本号", "序列号", "生产日期", "请验日期",
@@ -106,6 +107,7 @@ const INFO_LABELS = new Set([
     "评审时间", "批准时间",
     "结论", "变更负责人/完成日期", "质量部复核/日期", "产品部负责人确认/日期", "管理者代表批准/日期",
     "法规标准", "包装标识", "产品设计", "质量控制",
+    "提出变更的部门", "变更申请人/日期", "变更原因", "变更内容", "更改前", "更改后", "审批", "处理意见",
 ]);
 const accBase: CSSProperties = { border: "1px solid #9aa4b0", padding: "6px 10px", fontSize: 13, verticalAlign: "middle", whiteSpace: "pre-wrap", textAlign: "left", background: "#fff", color: "#333", overflowWrap: "anywhere" };
 const accHead: CSSProperties = { ...accBase, background: "#eef2f7", fontWeight: 600, color: "#334", textAlign: "center" };
@@ -145,6 +147,7 @@ const FORM_TITLES: Record<string, string> = {
     output_review: "设计开发输出评审",
     inspect_record: "成品检验记录",
     change_close: "变更评估及关闭表",
+    change_request: "变更申请表",
 };
 
 export default () => {
@@ -517,7 +520,7 @@ export default () => {
                                                                 const items = checkItems(cell);
                                                                 const role = cellRole(row, cIndex, layout.rowspan[rIndex][cIndex]);
                                                                 const autoLocked = readonly
-                                                                    || (row[0] === "ECR号" && cIndex === 1)
+                                                                    || (kind !== "change_request" && row[0] === "ECR号" && cIndex === 1)
                                                                     || (row[0] === "产品名称" && cIndex === 1)
                                                                     || (row[0] === "完整版本号" && cIndex === 1)
                                                                     || (row[0] === "生产日期" && cIndex === 1)
@@ -590,6 +593,22 @@ export default () => {
                                                                             )
                                                                         ) : plain ? (
                                                                             signLines(cell) ? <SignText value={cell} /> : cell
+                                                                        ) : signLines(cell) && kind === "change_request" ? (
+                                                                            <div>
+                                                                                <SignText value={String(cell).split("\n").filter((line) => line.startsWith("data:image")).join("\n")} />
+                                                                                <Input.TextArea
+                                                                                    variant="borderless"
+                                                                                    autoSize={{ minRows: 1, maxRows: 4 }}
+                                                                                    style={{ padding: 0, marginTop: 4, textAlign: "left", color: "#333" }}
+                                                                                    value={String(cell).split("\n").filter((line) => line && !line.startsWith("data:image")).join("\n")}
+                                                                                    disabled={readonly}
+                                                                                    onChange={(e) => {
+                                                                                        const images = String(cell).split("\n").filter((line) => line.startsWith("data:image"));
+                                                                                        const text = e.target.value;
+                                                                                        setCell(tIndex, rIndex, cIndex, text.trim() ? [...images, text].join("\n") : "", sIndex);
+                                                                                    }}
+                                                                                />
+                                                                            </div>
                                                                         ) : signLines(cell) ? (
                                                                             <SignText value={cell} />
                                                                         ) : (

@@ -80,6 +80,7 @@ const STAGES: Stage[] = [
         title: "变更",
         items: [
             { name: "关闭记录", path: "/qa_docs/change_close", perm: "qa_file_view" },
+            { name: "变更申请表", path: "/qa_docs/change_request", perm: "qa_file_view" },
         ],
     },
 ];
@@ -108,6 +109,7 @@ const STAT: Record<string, { url: string; query?: Record<string, string | number
     "/qa_docs/output_review": { url: "/trace-api/qa_doc/list_qa_doc", query: { kind: "output_review" } },
     "/release_notes": { url: "/trace-api/release_note/list_release_note" },
     "/qa_docs/change_close": { url: "/trace-api/qa_doc/list_qa_doc", query: { kind: "change_close" } },
+    "/qa_docs/change_request": { url: "/trace-api/qa_doc/list_qa_doc", query: { kind: "change_request" } },
 };
 
 export default () => {

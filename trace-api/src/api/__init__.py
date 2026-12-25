@@ -121,9 +121,10 @@ def try_log(error_resp=Resp.resp_fatal(), perm: Union[Perms, List[Perms]] = None
                     resp = await func(*args, **kwargs)
                     # 不带签名导出：在出口统一剥离签名图，覆盖各模块自定义封面。
                     # 质量文件封面编审批姓名要导出，不能清成空白。
+                    # 设计开发确认报告的编制人是表格正文，按页面姓名导出。
                     if with_sign is False:
                         resp = await _strip_sign_from_response(
-                            resp, blank_cover_names=func.__name__ != "export_qa_doc",
+                            resp, blank_cover_names=func.__name__ not in ("export_qa_doc", "export_ddcr_doc"),
                         )
             except Exception:
                 resp = error_resp

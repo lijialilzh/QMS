@@ -1033,6 +1033,7 @@ class Server(object):
             ("qa_doc", "成品检验规程", "docx", "qa_file_edit", "qa"),
             ("qa_doc", "成品检验记录", "docx", "qa_file_edit", "qa"),
             ("qa_doc", "变更评估及关闭表", "docx", "qa_file_edit", "qa"),
+            ("qa_doc", "变更申请表", "docx", "qa_file_edit", "qa"),
         ]
 
     def _chapters(self, product_id):
@@ -1158,6 +1159,9 @@ class Server(object):
         if key == "ddil_doc":
             from .serv_ddil_doc import Server as S
             return await S().import_ddil_doc(product_id, version, data)
+        if key == "qa_doc" and info.get("title") == "变更申请表":
+            from .serv_qa_doc import Server as S
+            return await S().import_change_request(product_id, version, data)
         if key == "cyber_cap_doc":
             return await self._write_cyber_cap(product_id, version, data)
         if key == "deq_doc" and self._file_kind(filename) == "xlsx":
@@ -1374,6 +1378,7 @@ class Server(object):
                 "成品检验规程": "inspect_spec",
                 "成品检验记录": "inspect_record",
                 "变更评估及关闭表": "change_close",
+                "变更申请表": "change_request",
             }.get(title)
             return QaDocForm, Server(), "add_qa_doc", "update_qa_doc", QaDoc, {"kind": kind}
         if key == "model_doc":

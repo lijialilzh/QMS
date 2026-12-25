@@ -27,7 +27,7 @@ from ..utils.i18n import ts
 from ..utils.sql_ctx import db
 from . import msg_err_db
 from .qa_doc_templates import (
-    KINDS, apply_inspect_autofill, build_content, ensure_output_review, ensure_word_form, output_review_content,
+    KINDS, apply_inspect_autofill, build_content, ensure_output_review, ensure_word_form, fill_change_request, output_review_content,
 )
 from .serv_product import product_scope_filter
 from .serv_utils import docx_util
@@ -247,6 +247,8 @@ class Server(object):
                 content = ensure_output_review(content, product, doc.version)
             elif doc.kind in ("inspect_record", "change_close"):
                 content = ensure_word_form(content, product, doc.version, doc.kind)
+            elif doc.kind == "change_request":
+                content = fill_change_request(content, product, doc.version)
             else:
                 content = apply_inspect_autofill(content, product, doc.version, doc.kind)
         data["content"] = content
@@ -292,6 +294,23 @@ class Server(object):
             db.session.rollback()
         return Resp.resp_err(msg=ts(msg_err_db))
 
+    async def import_change_request(self, product_id, version, data):
+        from .qa_doc_templates import parse_change_request_docx
+        content = parse_change_request_docx(data)
+        if not content:
+            return Resp.resp_err(msg="表头与模板不符")
+        added = await self.add_qa_doc(QaDocForm(product_id=product_id, version=version, kind="change_request"))
+        if getattr(added, "code", 0) != 1:
+            return added
+        doc_id = getattr(getattr(added, "data", None), "id", None)
+        if not doc_id:
+            return Resp.resp_err(msg="导入失败")
+        updated = await self.update_qa_doc(QaDocForm(id=doc_id, content=content))
+        if getattr(updated, "code", 0) != 1:
+            await self.delete_qa_doc(doc_id)
+            return updated
+        return added
+
     async def update_qa_doc(self, form: QaDocForm):
         try:
             row: QaDoc = db.session.execute(select(QaDoc).where(QaDoc.id == form.id)).scalars().first()
@@ -329,6 +348,8 @@ class Server(object):
                 content = output_review_content(product, row.version)
             elif row.kind in ("inspect_record", "change_close"):
                 content = ensure_word_form({}, product, row.version, row.kind)
+            elif row.kind == "change_request":
+                content = fill_change_request(copy.deepcopy(row.content or {"sections": []}), product, row.version, overwrite=True)
             else:
                 content = copy.deepcopy(row.content or {"sections": []})
                 if row.kind in ("inspect_spec", "inspect_record"):
@@ -398,10 +419,15 @@ class Server(object):
         doc, product = row
         file_no = resolved_file_no(doc)
         raw = copy.deepcopy(doc.content or {})
-        if doc.kind == "output_review":
+        from .serv_archive import archive_active
+        if doc.kind == "change_request" and archive_active():
+            filled = raw
+        elif doc.kind == "output_review":
             filled = ensure_output_review(raw, product, doc.version)
         elif doc.kind in ("inspect_record", "change_close"):
             filled = ensure_word_form(raw, product, doc.version, doc.kind)
+        elif doc.kind == "change_request":
+            filled = fill_change_request(raw, product, doc.version)
         else:
             filled = apply_inspect_autofill(raw, product, doc.version, doc.kind)
         docx_util.enable_update_fields_on_open(document)
@@ -477,7 +503,7 @@ class Server(object):
             output.seek(0)
             return
 
-        if doc.kind in ("inspect_record", "change_close"):
+        if doc.kind in ("inspect_record", "change_close", "change_request"):
             center_title(doc_title, 18)
             for node in sections:
                 for table in node.get("tables") or []:

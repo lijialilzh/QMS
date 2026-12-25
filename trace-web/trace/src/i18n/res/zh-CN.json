@@ -46,6 +46,7 @@
         "qa_inspect_spec": "成品检验规程",
         "qa_inspect_record": "成品检验记录",
         "qa_change_close": "变更评估及关闭表",
+        "qa_change_request": "变更申请表",
         "data_stats": "数据统计",
         "data_check": "数据自查",
         "data_docs": "数据文件",

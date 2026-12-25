@@ -18,6 +18,7 @@ export const QA_KINDS: Record<string, string> = {
     inspect_spec: "成品检验规程",
     inspect_record: "成品检验记录",
     change_close: "变更评估及关闭表",
+    change_request: "变更申请表",
 };
 
 export default () => {

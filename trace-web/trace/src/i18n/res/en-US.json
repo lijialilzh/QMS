@@ -46,6 +46,7 @@
         "qa_inspect_spec": "Finished Product Inspection Procedure",
         "qa_inspect_record": "Finished Product Inspection Record",
         "qa_change_close": "Change Evaluation and Close-out",
+        "qa_change_request": "Engineering Change Request",
         "data_stats": "Data Statistics",
         "data_check": "Data Self-Check",
         "data_docs": "Data Files",
